@@ -6,6 +6,7 @@ import com.ok.serialport.exception.DataTimeoutException
 import com.ok.serialport.exception.ResponseTimeoutException
 import com.ok.serialport.interceptor.RealInterceptorChain
 import com.ok.serialport.jni.SerialPort
+import com.ok.serialport.utils.ByteUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -274,6 +275,7 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                             // 既不是ACK也不是NAK，继续等待
                             continue
                         }
+
                         RequestPhase.WAITING_DATA -> {
                             // 数据阶段：使用原有响应规则匹配
                             if (process.isResponseRule()) {
@@ -288,6 +290,7 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                                 break
                             }
                         }
+
                         RequestPhase.COMPLETED -> {
                             // 已完成，不应该还在runningRequests中
                             continue
@@ -371,7 +374,8 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
             val response = buildResponse(request, receive)
 
             // 判断是否是ACK/NAK模式的数据阶段
-            val isDataPhase = request?.ackNakConfig != null && matchProcess.currentPhase == RequestPhase.WAITING_DATA
+            val isDataPhase =
+                request?.ackNakConfig != null && matchProcess.currentPhase == RequestPhase.WAITING_DATA
 
             if (isDataPhase) {
                 // 数据阶段：使用数据阶段计数
@@ -457,6 +461,7 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                     }
                 }
             }
+
             config.hasNakRule() && config.isNak(receive) -> {
                 // 收到NAK响应，需要重试
                 okSerialPort.logger.log("请求[${request.tag}]收到NAK响应")
@@ -479,10 +484,14 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                     removeProcess(matchProcess)
                     okSerialPort.performanceStatsCollector?.recordFailure()
                     withContext(Dispatchers.Main) {
-                        matchProcess.onResponseListener?.onFailure(request, AckTimeoutException("收到NAK响应且ACK重试次数已耗尽"))
+                        matchProcess.onResponseListener?.onFailure(
+                            request,
+                            AckTimeoutException("收到NAK响应且ACK重试次数已耗尽")
+                        )
                     }
                 }
             }
+
             else -> {
                 // 不应该走到这里，因为matchRequest已经过滤过了
                 okSerialPort.logger.log("请求[${request.tag}]ACK/NAK匹配异常，数据不匹配ACK也不匹配NAK")
@@ -538,27 +547,42 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
             try {
                 withContext(Dispatchers.Main) {
                     // 判断超时类型并调用相应回调
-                    if (request != null && request.ackNakConfig != null) {
+                    if (request?.ackNakConfig != null) {
                         // ACK/NAK模式下的超时
                         when (process.currentPhase) {
                             RequestPhase.WAITING_ACK -> {
                                 // ACK阶段超时
                                 process.onResponseListener?.onAckTimeout(request)
-                                process.onResponseListener?.onFailure(request, AckTimeoutException("ACK响应超时，重试次数已耗尽"))
+                                process.onResponseListener?.onFailure(
+                                    request,
+                                    AckTimeoutException("ACK响应超时，重试次数已耗尽")
+                                )
                             }
+
                             RequestPhase.WAITING_DATA -> {
                                 // 数据阶段超时
                                 process.onResponseListener?.onDataTimeout(request)
-                                process.onResponseListener?.onFailure(request, DataTimeoutException("数据响应超时，重试次数已耗尽"))
+                                process.onResponseListener?.onFailure(
+                                    request,
+                                    DataTimeoutException("数据响应超时，重试次数已耗尽")
+                                )
                             }
+
                             else -> {
                                 // 其他情况，使用通用超时回调
-                                process.onResponseListener?.onFailure(request, ResponseTimeoutException("响应超时"))
+                                process.onResponseListener?.onFailure(
+                                    request,
+                                    ResponseTimeoutException("${ByteUtils.byteArrToHexStr(request.data)}回包响应超时")
+                                )
                             }
                         }
                     } else {
                         // 普通请求超时
-                        process.onResponseListener?.onFailure(request, ResponseTimeoutException("响应超时"))
+                        val requestDataStr = request?.data?.let { ByteUtils.byteArrToHexStr(it) }
+                        process.onResponseListener?.onFailure(
+                            request,
+                            ResponseTimeoutException("${requestDataStr}回包响应超时")
+                        )
                     }
                 }
             } catch (e: Exception) {
@@ -617,6 +641,7 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                         false
                     }
                 }
+
                 RequestPhase.WAITING_DATA -> {
                     // 数据阶段超时检查
                     val dataTimeout = process.getDataTimeout()
@@ -639,6 +664,7 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                         false
                     }
                 }
+
                 RequestPhase.COMPLETED -> {
                     // 已完成，不应该还在runningRequests中
                     false
