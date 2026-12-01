@@ -201,11 +201,9 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                         }
 
                         if (receive == null || receive.isEmpty()) {
-                            // 空读不当成成功；短暂等待后视为流结束
+                            // 空读表示这一轮没有完整帧；短暂等待后继续，避免空转占满 CPU
                             delay(okSerialPort.readInterval)
-                            okSerialPort.logger.log("串口输入流结束或空读")
-                            lostCause = SerialPortOfflineException("串口输入流结束")
-                            break
+                            continue
                         }
 
                         // 成功读取，重置错误计数
