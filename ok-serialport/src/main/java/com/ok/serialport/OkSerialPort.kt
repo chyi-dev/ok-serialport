@@ -64,6 +64,7 @@ class OkSerialPort private constructor(
         SerialPortProcess(this)
     }
     private val isConnected = AtomicBoolean(false)
+    private val isConnecting = AtomicBoolean(false)
     private val coroutineScope = CoroutineScope(Dispatchers.IO)
     
     // 性能统计收集器（仅在开启时初始化）
@@ -87,24 +88,30 @@ class OkSerialPort private constructor(
      */
     fun connect() {
         if (isConnect()) return
+        if (!isConnecting.compareAndSet(false, true)) return
         try {
-            serialPortProcess.connect()
-        } catch (e: Exception) {
-            logger.log("串口(${devicePath}:${baudRate})连接失败：${e.message}")
-            onConnectListener?.onDisconnect(devicePath, e)
-            reconnect()
-            return
-        }
-        setConnected(true)
-        logger.log("串口(${devicePath}:${baudRate})连接成功")
-        try {
-            serialPortProcess.start(coroutineScope)
-            onConnectListener?.onConnect(devicePath)
-            retryTimes = 0
-        } catch (e: Exception) {
-            logger.log("读写线程启动失败：${e.message}")
-            onConnectListener?.onDisconnect(devicePath, e)
-            reconnect()
+            try {
+                serialPortProcess.connect()
+            } catch (e: Exception) {
+                logger.log("串口(${devicePath}:${baudRate})连接失败：${e.message}")
+                onConnectListener?.onDisconnect(devicePath, e)
+                reconnect()
+                return
+            }
+            setConnected(true)
+            logger.log("串口(${devicePath}:${baudRate})连接成功")
+            try {
+                serialPortProcess.start(coroutineScope)
+                onConnectListener?.onConnect(devicePath)
+                retryTimes = 0
+            } catch (e: Exception) {
+                setConnected(false)
+                logger.log("读写线程启动失败：${e.message}")
+                onConnectListener?.onDisconnect(devicePath, e)
+                reconnect()
+            }
+        } finally {
+            isConnecting.set(false)
         }
     }
 
@@ -115,21 +122,29 @@ class OkSerialPort private constructor(
     fun isConnect(): Boolean = isConnected.get()
 
     /**
+     * 读线程发现流结束后调用：清理连接并按配置重连。
+     */
+    internal fun handleConnectionLost(cause: Exception) {
+        if (!isConnected.compareAndSet(true, false)) return
+        logger.log("串口(${devicePath}:${baudRate})连接丢失：${cause.message}")
+        serialPortProcess.disconnect()
+        onConnectListener?.onDisconnect(devicePath, cause)
+        reconnect()
+    }
+
+    /**
      * 发送数据
      * @param request Request
      */
     fun request(request: Request) {
         if (isConnect()) {
+            var target = request
             try {
                 val chain = RealInterceptorChain(requestInterceptors, 0, request)
-                val newRequest = chain.proceed(request)
-                request.data(newRequest.data)
-                    .tag(newRequest.tag)
-                    .timeout(newRequest.timeout)
-                    .timeoutRetry(newRequest.timeoutRetry)
-                serialPortProcess.addRequest(request)
+                target = chain.proceed(request)
+                serialPortProcess.addRequest(target)
             } catch (e: Exception) {
-                request.onResponseListener?.onFailure(request, e)
+                target.onResponseListener?.onFailure(target, e)
                 return
             }
         }
@@ -212,9 +227,9 @@ class OkSerialPort private constructor(
         reconnectJob?.cancel()
         reconnectJob = null
         retryTimes = 0
-        if (isConnect()) {
+        isConnecting.set(false)
+        if (isConnected.compareAndSet(true, false)) {
             serialPortProcess.disconnect()
-            setConnected(false)
         }
         onConnectListener = null
         onDataListener = null
@@ -369,7 +384,7 @@ class OkSerialPort private constructor(
             require(parity >= 0) { "校验位不能小于0" }
             require(maxRetry >= 0) { "重试次数不能小于0" }
             require(retryInterval >= 500) { "重试时间间隔不能小于500毫秒" }
-            require(sendInterval >= 1) { "发送数据时间间隔不能小于100毫秒" }
+            require(sendInterval >= 1) { "发送数据时间间隔不能小于1毫秒" }
             require(readInterval >= 1) { "读取数据时间间隔不能小于1毫秒" }
             require(maxRequestSize in 1..10000) { "队列容量区间为1-10000" }
 

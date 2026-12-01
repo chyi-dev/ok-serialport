@@ -1,5 +1,6 @@
 package com.ok.serialport.stick
 
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 
@@ -17,18 +18,16 @@ class LenStickPacketHandle constructor(
         var len = -1
         var temp: Byte
         val result = ByteArray(stickLength)
-        try {
-            while (count < stickLength && (inputStream.read().also { len = it }) != -1) {
-                temp = len.toByte()
-                result[count] = temp
-                count++
+        while (count < stickLength && (inputStream.read().also { len = it }) != -1) {
+            temp = len.toByte()
+            result[count] = temp
+            count++
+        }
+        if (len == -1) {
+            if (count == 0) {
+                throw EOFException("serial stream closed")
             }
-            if (len == -1) {
-                return null
-            }
-        } catch (e: IOException) {
-            e.printStackTrace()
-            return null
+            throw IOException("serial stream closed with partial frame: $count/$stickLength")
         }
         return result
     }

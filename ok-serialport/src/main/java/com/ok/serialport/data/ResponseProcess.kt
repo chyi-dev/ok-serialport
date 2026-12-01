@@ -33,16 +33,6 @@ open class ResponseProcess {
          * 最大响应次数：无限次响应
          */
         const val MAX_COUNT = 10000
-
-        /**
-         * 按扫描顺序选择命中者：先入先出，第一个非空候选优先。
-         */
-        fun chooseMatch(
-            first: ResponseProcess?,
-            second: ResponseProcess? = null
-        ): ResponseProcess? {
-            return first ?: second
-        }
     }
 
     internal var responseRules = mutableListOf<ResponseRule>()
@@ -134,6 +124,9 @@ open class ResponseProcess {
     }
 
     internal fun match(request: Request?, receive: ByteArray): Boolean {
+        if (responseRules.isEmpty()) {
+            return false
+        }
         try {
             responseRules.forEach {
                 val isMatch = it.match(request, receive)

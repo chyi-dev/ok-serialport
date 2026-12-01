@@ -31,6 +31,8 @@ open class SerialPort(
 ) {
 
     companion object {
+        private const val CHMOD_TIMEOUT_MS = 5000L
+
         init {
             System.loadLibrary("SerialPort")
         }
@@ -48,13 +50,9 @@ open class SerialPort(
         if (!checkPermission()) {
             throw SecurityException("当前设备串口读写权限不足")
         }
-        try {
-            fileDescriptor = open(devicePath, baudRate, flags, dataBit, stopBit, parity)
-            fileInputStream = FileInputStream(fileDescriptor)
-            fileOutputStream = FileOutputStream(fileDescriptor)
-        } catch (e: Exception) {
-            throw e
-        }
+        fileDescriptor = open(devicePath, baudRate, flags, dataBit, stopBit, parity)
+        fileInputStream = FileInputStream(fileDescriptor)
+        fileOutputStream = FileOutputStream(fileDescriptor)
     }
 
     /**
@@ -63,13 +61,10 @@ open class SerialPort(
      */
     private fun checkPermission(): Boolean {
         val deviceFile = File(devicePath)
-        if (!deviceFile.canRead() || !deviceFile.canWrite()) {
-            val chmod = chmod777(deviceFile)
-            if (chmod) {
-                return false
-            }
+        if (deviceFile.canRead() && deviceFile.canWrite()) {
+            return true
         }
-        return true
+        return chmod777(deviceFile)
     }
 
     /**
@@ -78,30 +73,40 @@ open class SerialPort(
      * @return Boolean 权限修改是否成功
      */
     private fun chmod777(file: File?): Boolean {
-        if (file == null || file.exists()) {
+        if (file == null || !file.exists()) {
+            return false
+        }
+        val path = file.absolutePath
+        if (path.any { it == '\n' || it == '\r' || it == '\u0000' }) {
             return false
         }
 
         try {
-            // 获取ROOT权限
-            val process = Runtime.getRuntime().exec("/system/bin/su")
-            // 修改文件属性为 [可读 可写 可执行]
-            val cmd = """
-                chmod 777 ${file.absolutePath}
-                exit
-                """.trimIndent()
-            process.outputStream.write(cmd.toByteArray())
-            if (process.waitFor() == 0
-                && file.canRead()
-                && file.canWrite()
-                && file.canExecute()
-            ) {
-                return true
+            val process = ProcessBuilder("/system/bin/su", "0", "chmod", "777", path)
+                .redirectErrorStream(true)
+                .start()
+            if (!waitForProcess(process, CHMOD_TIMEOUT_MS)) {
+                return false
             }
+            return process.exitValue() == 0 && file.canRead() && file.canWrite()
         } catch (ex: Exception) {
             // 没有ROOT权限
             ex.printStackTrace()
         }
+        return false
+    }
+
+    private fun waitForProcess(process: Process, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                process.exitValue()
+                return true
+            } catch (_: IllegalThreadStateException) {
+                Thread.sleep(50)
+            }
+        }
+        process.destroy()
         return false
     }
 
@@ -119,10 +124,10 @@ open class SerialPort(
      */
     @Throws(IOException::class)
     fun write(data: ByteArray) {
-        fileOutputStream?.let { output ->
-            output.write(data)
-            output.flush()
-        }
+        val output = fileOutputStream
+            ?: throw IOException("serial port output stream is closed")
+        output.write(data)
+        output.flush()
     }
 
     /**

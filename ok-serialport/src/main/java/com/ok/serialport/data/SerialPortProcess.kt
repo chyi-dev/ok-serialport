@@ -4,8 +4,10 @@ import com.ok.serialport.OkSerialPort
 import com.ok.serialport.exception.AckTimeoutException
 import com.ok.serialport.exception.DataTimeoutException
 import com.ok.serialport.exception.ResponseTimeoutException
+import com.ok.serialport.exception.SerialPortOfflineException
 import com.ok.serialport.interceptor.RealInterceptorChain
 import com.ok.serialport.jni.SerialPort
+import com.ok.serialport.listener.OnResponseListener
 import com.ok.serialport.utils.ByteUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +54,7 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
     private val timeoutRequests = CopyOnWriteArrayList<ResponseProcess>()
     private val isBlocking = AtomicBoolean(false)
     private val blockingRequest = AtomicReference<Request?>(null)
+    private val requestLock = Any()
 
     companion object {
         // 超时检查间隔（毫秒）
@@ -66,7 +69,10 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
     }
 
     fun addRequest(request: Request) {
-        if (readyRequests.size > okSerialPort.maxRequestSize) {
+        if (request.count <= 0) {
+            throw IllegalArgumentException("响应次数必须大于0")
+        }
+        if (readyRequests.size >= okSerialPort.maxRequestSize) {
             throw RejectedExecutionException("串口队列超出处理容量。处理容量最大为：${okSerialPort.maxRequestSize}")
         }
         request.sendTime = 0
@@ -77,21 +83,27 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
     }
 
     fun cancelRequest(request: Request): Boolean {
-        val removedReady = readyRequests.remove(request)
-        val removedRunning = runningRequests.remove(request)
-        timeoutRequests.remove(request)
-        if (removedRunning) {
-            blockRelease(request)
+        synchronized(requestLock) {
+            val removedReady = readyRequests.remove(request)
+            val removedRunning = runningRequests.remove(request)
+            timeoutRequests.remove(request)
+            if (removedRunning) {
+                blockRelease(request)
+            }
+            return removedReady || removedRunning
         }
-        return removedReady || removedRunning
     }
 
     fun addResponseProcess(responseProcess: ResponseProcess) {
-        runningRequests.add(responseProcess)
+        synchronized(requestLock) {
+            runningRequests.add(responseProcess)
+        }
     }
 
     fun removeResponseProcess(process: ResponseProcess) {
-        runningRequests.remove(process)
+        synchronized(requestLock) {
+            runningRequests.remove(process)
+        }
     }
 
     private fun startSend() {
@@ -111,13 +123,11 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                             blockingRequest.set(request)
                         }
                         write(request.data)
-                        // 先登记再回调，保证运行队列顺序等于发送顺序
-                        addRunningRequest(request)
-                        if (request.sendTime > 0) {
-                            withContext(Dispatchers.Main) {
-                                okSerialPort.onDataListener?.onRequest(request.data)
-                            }
+                        // 先回调发送监听，再登记，避免回包早于 onRequest
+                        withContext(Dispatchers.Main) {
+                            okSerialPort.onDataListener?.onRequest(request.data)
                         }
+                        addRunningRequest(request)
                     } catch (e: IOException) {
                         // IO异常，可能是串口断开或设备移除
                         blockRelease(request)
@@ -154,8 +164,9 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
     private suspend fun addRunningRequest(request: Request) {
         if (request.responseRules.isNotEmpty() || okSerialPort.responseRules.isNotEmpty()) {
             request.sendTime = System.currentTimeMillis()
-            // 直接添加，Request 对象应该是唯一的，不需要 O(n) 的 contains 检查
-            runningRequests.add(request)
+            synchronized(requestLock) {
+                runningRequests.add(request)
+            }
         } else {
             blockRelease(request)
             // 记录失败统计（响应规则为空）
@@ -172,11 +183,13 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
         readJob = coroutineScope.launch {
             var consecutiveErrors = 0
             val maxConsecutiveErrors = 10 // 最大连续错误次数
+            var lostCause: Exception? = null
 
             try {
                 val inputStream = readStream()
                 if (inputStream == null) {
                     okSerialPort.logger.log("串口输入流为空，无法启动读取")
+                    lostCause = SerialPortOfflineException("串口输入流为空")
                     return@launch
                 }
 
@@ -187,22 +200,29 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                             okSerialPort.stickPacketHandle.execute(inputStream)
                         }
 
+                        if (receive == null || receive.isEmpty()) {
+                            // 空读不当成成功；短暂等待后视为流结束
+                            delay(okSerialPort.readInterval)
+                            okSerialPort.logger.log("串口输入流结束或空读")
+                            lostCause = SerialPortOfflineException("串口输入流结束")
+                            break
+                        }
+
                         // 成功读取，重置错误计数
                         consecutiveErrors = 0
 
-                        if (receive != null && receive.isNotEmpty()) {
-                            val matchRequest: ResponseProcess? = matchRequest(receive)
-                            response(matchRequest, receive)
-                            // 处理接收到的数据
-                            withContext(Dispatchers.Main) {
-                                okSerialPort.onDataListener?.onResponse(receive)
-                            }
-                            // 记录接收响应统计
-                            okSerialPort.performanceStatsCollector?.recordReceivedResponse(receive.size)
+                        val matchRequest: ResponseProcess? = matchRequest(receive)
+                        response(matchRequest, receive)
+                        // 处理接收到的数据
+                        withContext(Dispatchers.Main) {
+                            okSerialPort.onDataListener?.onResponse(receive)
                         }
+                        // 记录接收响应统计
+                        okSerialPort.performanceStatsCollector?.recordReceivedResponse(receive.size)
                     } catch (e: EOFException) {
                         // 流结束异常，永久错误
                         okSerialPort.logger.log("串口输入流结束：${e.message}")
+                        lostCause = SerialPortOfflineException(e.message ?: "串口输入流结束")
                         break
                     } catch (e: IOException) {
                         // 已被新读取协程替换，直接退出
@@ -216,11 +236,12 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                         // 检查是否是永久错误（连续错误过多或连接已断开）
                         if (!okSerialPort.isConnect() || consecutiveErrors >= maxConsecutiveErrors) {
                             okSerialPort.logger.log("串口读取失败，停止读取线程")
+                            lostCause = SerialPortOfflineException(e.message ?: "串口读取失败")
                             break
                         }
 
                         // 临时错误，短暂延迟后重试，避免快速重试导致CPU占用过高
-                        delay(100)
+                        delay(okSerialPort.readInterval)
                     } catch (e: CancellationException) {
                         // 协程被取消，正常退出
                         throw e
@@ -236,11 +257,12 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                         // 检查是否是永久错误
                         if (consecutiveErrors >= maxConsecutiveErrors) {
                             okSerialPort.logger.log("串口读取连续异常过多，停止读取线程")
+                            lostCause = SerialPortOfflineException(e.message ?: "串口读取连续异常")
                             break
                         }
 
                         // 短暂延迟后继续，避免异常循环
-                        delay(50)
+                        delay(okSerialPort.readInterval)
                     }
                 }
             } catch (ignore: CancellationException) {
@@ -249,90 +271,99 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
             } catch (e: Exception) {
                 okSerialPort.logger.log("读取线程启动异常：${e.message}")
                 e.printStackTrace()
+                lostCause = SerialPortOfflineException(e.message ?: "读取线程启动异常")
             } finally {
-                // 确保资源清理
                 okSerialPort.logger.log("读取线程退出")
+                // 仅当前代读线程、且仍标记已连接时，走断开重连
+                if (lostCause != null &&
+                    readGeneration.get() == generation &&
+                    okSerialPort.isConnect()
+                ) {
+                    okSerialPort.handleConnectionLost(lostCause)
+                }
             }
         }
         previousJob?.cancel(cause = CancellationException("Read job replaced"))
     }
 
     private fun matchRequest(receive: ByteArray): ResponseProcess? {
-        if (runningRequests.isEmpty()) {
+        synchronized(requestLock) {
+            if (runningRequests.isEmpty()) {
+                return null
+            }
+
+            // 按入队顺序扫描，第一个命中者拿走这一帧（先入先出）
+            val iterator = runningRequests.iterator()
+            while (iterator.hasNext()) {
+                val process = iterator.next() ?: continue
+
+                val request = if (process is Request) {
+                    process
+                } else {
+                    null
+                }
+
+                try {
+                    // 检查是否是配置了ACK/NAK的请求
+                    if (request?.ackNakConfig != null) {
+                        // 根据当前阶段选择匹配逻辑
+                        when (process.currentPhase) {
+                            RequestPhase.WAITING_ACK -> {
+                                // ACK阶段：匹配ACK或NAK
+                                val config = request.ackNakConfig!!
+                                if (config.isAck(receive)) {
+                                    // 匹配到ACK
+                                    okSerialPort.logger.log("请求[${request.tag}]匹配到ACK响应")
+                                    timeoutRequests.remove(process)
+                                    return process
+                                } else if (config.hasNakRule() && config.isNak(receive)) {
+                                    // 匹配到NAK
+                                    okSerialPort.logger.log("请求[${request.tag}]匹配到NAK响应")
+                                    timeoutRequests.remove(process)
+                                    return process
+                                }
+                                // 既不是ACK也不是NAK，继续等待
+                                continue
+                            }
+
+                            RequestPhase.WAITING_DATA -> {
+                                // 数据阶段：使用原有响应规则匹配
+                                if (process.isResponseRule()) {
+                                    if (process.match(request, receive)) {
+                                        timeoutRequests.remove(process)
+                                        return process
+                                    }
+                                } else if (match(request, receive)) {
+                                    timeoutRequests.remove(process)
+                                    return process
+                                }
+                            }
+
+                            RequestPhase.COMPLETED -> {
+                                // 已完成，不应该还在runningRequests中
+                                continue
+                            }
+                        }
+                    } else {
+                        // 普通请求（没有ACK/NAK配置），使用原有逻辑
+                        if (process.isResponseRule()) {
+                            if (process.match(request, receive)) {
+                                timeoutRequests.remove(process)
+                                return process
+                            }
+                        } else if (match(request, receive)) {
+                            timeoutRequests.remove(process)
+                            return process
+                        }
+                    }
+                } catch (e: Exception) {
+                    // 匹配过程中出现异常，记录日志但继续匹配下一个
+                    okSerialPort.logger.log("请求匹配异常：${e.message}")
+                    continue
+                }
+            }
             return null
         }
-
-        // 按入队顺序扫描，第一个命中者拿走这一帧（先入先出）
-        val iterator = runningRequests.iterator()
-        while (iterator.hasNext()) {
-            val process = iterator.next() ?: continue
-
-            val request = if (process is Request) {
-                process
-            } else {
-                null
-            }
-
-            try {
-                // 检查是否是配置了ACK/NAK的请求
-                if (request?.ackNakConfig != null) {
-                    // 根据当前阶段选择匹配逻辑
-                    when (process.currentPhase) {
-                        RequestPhase.WAITING_ACK -> {
-                            // ACK阶段：匹配ACK或NAK
-                            val config = request.ackNakConfig!!
-                            if (config.isAck(receive)) {
-                                // 匹配到ACK
-                                okSerialPort.logger.log("请求[${request.tag}]匹配到ACK响应")
-                                timeoutRequests.remove(process)
-                                return ResponseProcess.chooseMatch(process)
-                            } else if (config.hasNakRule() && config.isNak(receive)) {
-                                // 匹配到NAK
-                                okSerialPort.logger.log("请求[${request.tag}]匹配到NAK响应")
-                                timeoutRequests.remove(process)
-                                return ResponseProcess.chooseMatch(process)
-                            }
-                            // 既不是ACK也不是NAK，继续等待
-                            continue
-                        }
-
-                        RequestPhase.WAITING_DATA -> {
-                            // 数据阶段：使用原有响应规则匹配
-                            if (process.isResponseRule()) {
-                                if (process.match(request, receive)) {
-                                    timeoutRequests.remove(process)
-                                    return ResponseProcess.chooseMatch(process)
-                                }
-                            } else if (match(request, receive)) {
-                                timeoutRequests.remove(process)
-                                return ResponseProcess.chooseMatch(process)
-                            }
-                        }
-
-                        RequestPhase.COMPLETED -> {
-                            // 已完成，不应该还在runningRequests中
-                            continue
-                        }
-                    }
-                } else {
-                    // 普通请求（没有ACK/NAK配置），使用原有逻辑
-                    if (process.isResponseRule()) {
-                        if (process.match(request, receive)) {
-                            timeoutRequests.remove(process)
-                            return ResponseProcess.chooseMatch(process)
-                        }
-                    } else if (match(request, receive)) {
-                        timeoutRequests.remove(process)
-                        return ResponseProcess.chooseMatch(process)
-                    }
-                }
-            } catch (e: Exception) {
-                // 匹配过程中出现异常，记录日志但继续匹配下一个
-                okSerialPort.logger.log("请求匹配异常：${e.message}")
-                continue
-            }
-        }
-        return null
     }
 
     /**
@@ -362,10 +393,11 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
     }
 
     private fun matchTimeoutRequest() {
-        val iterator = runningRequests.iterator()
-        while (iterator.hasNext()) {
-            val process = iterator.next()
-            isTimeout(process)
+        synchronized(requestLock) {
+            val snapshot = runningRequests.toList()
+            snapshot.forEach { process ->
+                isTimeout(process)
+            }
         }
     }
 
@@ -395,17 +427,19 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
             val isDataPhase =
                 request?.ackNakConfig != null && matchProcess.currentPhase == RequestPhase.WAITING_DATA
 
-            if (isDataPhase) {
-                // 数据阶段：使用数据阶段计数
-                if (matchProcess.deductDataCount()) {
-                    // 数据响应次数已耗尽，移除请求
-                    removeProcess(matchProcess)
-                    matchProcess.markCompleted()
+            synchronized(requestLock) {
+                if (isDataPhase) {
+                    // 数据阶段：使用数据阶段计数
+                    if (matchProcess.deductDataCount()) {
+                        // 数据响应次数已耗尽，移除请求
+                        removeProcessLocked(matchProcess)
+                        matchProcess.markCompleted()
+                    }
+                    // 否则保持请求在runningRequests中，继续等待更多数据响应
+                } else {
+                    // 普通请求，使用原有计数逻辑
+                    removeProcessLocked(matchProcess)
                 }
-                // 否则保持请求在runningRequests中，继续等待更多数据响应
-            } else {
-                // 普通请求，使用原有计数逻辑
-                removeProcess(matchProcess)
             }
 
             // 计算响应时间并记录成功统计
@@ -425,7 +459,9 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                 }
             }
         } catch (e: Exception) {
-            removeProcess(matchProcess)
+            synchronized(requestLock) {
+                removeProcessLocked(matchProcess)
+            }
             okSerialPort.performanceStatsCollector?.recordFailure()
             withContext(Dispatchers.Main) {
                 matchProcess.onResponseListener?.onFailure(request, e)
@@ -459,16 +495,20 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                 if (config.waitData) {
                     // 需要等待数据，进入数据阶段
                     okSerialPort.logger.log("请求[${request.tag}]进入数据等待阶段")
-                    matchProcess.enterDataPhase(
-                        dataCount = matchProcess.count,
-                        dataRetry = request.timeoutRetry
-                    )
+                    synchronized(requestLock) {
+                        matchProcess.enterDataPhase(
+                            dataCount = matchProcess.count,
+                            dataRetry = request.timeoutRetry
+                        )
+                    }
                     // 不调用removeProcess，保持请求在runningRequests中继续等待数据
                 } else {
                     // 不需要等待数据，直接完成
                     okSerialPort.logger.log("请求[${request.tag}]ACK确认完成，不等待数据")
-                    removeProcess(matchProcess)
-                    matchProcess.markCompleted()
+                    synchronized(requestLock) {
+                        removeProcessLocked(matchProcess)
+                        matchProcess.markCompleted()
+                    }
 
                     // 计算响应时间
                     if (request.sendTime > 0) {
@@ -488,18 +528,25 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                     matchProcess.onResponseListener?.onNakReceived(request)
                 }
 
-                if (!request.deductAckRetryCount()) {
-                    // 还有ACK重试次数，进行重试
-                    okSerialPort.logger.log("请求[${request.tag}]进行ACK重试，剩余重试次数：${request.ackRetryCount}")
-                    runningRequests.remove(matchProcess)
-                    matchProcess.resetToAckPhase()
-                    request.sendTime = 0
-                    blockRelease(request)
-                    readyRequests.addLast(request)
-                } else {
-                    // ACK重试次数已耗尽，标记为失败
-                    okSerialPort.logger.log("请求[${request.tag}]ACK重试次数耗尽，标记为失败")
-                    removeProcess(matchProcess)
+                val shouldFail: Boolean
+                synchronized(requestLock) {
+                    if (!request.deductAckRetryCount()) {
+                        // 还有ACK重试次数，进行重试
+                        okSerialPort.logger.log("请求[${request.tag}]进行ACK重试，剩余重试次数：${request.ackRetryCount}")
+                        runningRequests.remove(matchProcess)
+                        matchProcess.resetToAckPhase()
+                        request.sendTime = 0
+                        blockRelease(request)
+                        readyRequests.addLast(request)
+                        shouldFail = false
+                    } else {
+                        // ACK重试次数已耗尽，标记为失败
+                        okSerialPort.logger.log("请求[${request.tag}]ACK重试次数耗尽，标记为失败")
+                        removeProcessLocked(matchProcess)
+                        shouldFail = true
+                    }
+                }
+                if (shouldFail) {
                     okSerialPort.performanceStatsCollector?.recordFailure()
                     withContext(Dispatchers.Main) {
                         matchProcess.onResponseListener?.onFailure(
@@ -524,7 +571,7 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
         return chain.proceed(response)
     }
 
-    private fun removeProcess(matchProcess: ResponseProcess) {
+    private fun removeProcessLocked(matchProcess: ResponseProcess) {
         blockRelease(matchProcess)
         if (matchProcess.deductCount()) {
             runningRequests.remove(matchProcess)
@@ -546,10 +593,17 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
     }
 
     private suspend fun removeTimeoutRequest() {
-        if (timeoutRequests.isEmpty()) return
-
-        val timeoutList = timeoutRequests.toList() // 创建快照避免并发修改
-        runningRequests.removeAll(timeoutList.toSet())
+        val timeoutList: List<ResponseProcess>
+        synchronized(requestLock) {
+            if (timeoutRequests.isEmpty()) return
+            timeoutList = timeoutRequests.toList()
+            runningRequests.removeAll(timeoutList.toSet())
+            timeoutList.forEach { process ->
+                val request = if (process is Request) process else null
+                blockRelease(request)
+            }
+            timeoutRequests.removeAll(timeoutList)
+        }
 
         timeoutList.forEach { process ->
             // 记录超时统计
@@ -560,7 +614,6 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
             } else {
                 null
             }
-            blockRelease(request)
 
             try {
                 withContext(Dispatchers.Main) {
@@ -607,10 +660,12 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                 okSerialPort.logger.log("超时回调异常：${e.message}")
             }
         }
-        timeoutRequests.removeAll(timeoutList)
     }
 
     private fun match(request: Request?, receive: ByteArray): Boolean {
+        if (okSerialPort.responseRules.isEmpty()) {
+            return false
+        }
         try {
             okSerialPort.responseRules.forEach {
                 val isMatch = it.match(request, receive)
@@ -624,6 +679,9 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
         return true
     }
 
+    /**
+     * 必须在 requestLock 内调用。
+     */
     private fun isTimeout(process: ResponseProcess?): Boolean {
         if (process !is Request) return false
 
@@ -652,7 +710,9 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                         } else {
                             // ACK重试次数已耗尽
                             okSerialPort.logger.log("请求[${process.tag}]ACK重试次数耗尽，标记为超时失败")
-                            timeoutRequests.add(process)
+                            if (!timeoutRequests.contains(process)) {
+                                timeoutRequests.add(process)
+                            }
                         }
                         true
                     } else {
@@ -675,7 +735,9 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                         } else {
                             // 数据重试次数已耗尽
                             okSerialPort.logger.log("请求[${process.tag}]数据阶段重试次数耗尽，标记为超时失败")
-                            timeoutRequests.add(process)
+                            if (!timeoutRequests.contains(process)) {
+                                timeoutRequests.add(process)
+                            }
                         }
                         true
                     } else {
@@ -699,7 +761,9 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                     readyRequests.addLast(process)
                 } else {
                     // 重试次数用完，标记为最终失败
-                    timeoutRequests.add(process)
+                    if (!timeoutRequests.contains(process)) {
+                        timeoutRequests.add(process)
+                    }
                 }
                 return true
             }
@@ -723,47 +787,43 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
         // 关闭底层串口连接
         super.disconnect()
 
-        // 清理待发送请求，使用 try-catch 保护每个回调
-        readyRequests.forEach {
-            try {
-                it.onResponseListener?.onFailure(it, ConnectException("serial port disconnect"))
-            } catch (e: Exception) {
-                okSerialPort.logger.log("清理待发送请求回调异常：${e.message}")
+        val pendingFailures = mutableListOf<Pair<Request?, OnResponseListener?>>()
+        synchronized(requestLock) {
+            readyRequests.forEach {
+                pendingFailures.add(it to it.onResponseListener)
             }
-        }
-
-        // 清理运行中的请求，使用 try-catch 保护每个回调
-        runningRequests.forEach {
-            try {
-                if (it is Request) {
-                    it.onResponseListener?.onFailure(it, ConnectException("serial port disconnect"))
-                } else {
-                    it.onResponseListener?.onFailure(
-                        null,
-                        ConnectException("serial port disconnect")
-                    )
-                }
-            } catch (e: Exception) {
-                okSerialPort.logger.log("清理运行中请求回调异常：${e.message}")
-            }
-        }
-
-        // 清理超时请求，使用 try-catch 保护每个回调
-        timeoutRequests.forEach {
-            try {
+            runningRequests.forEach {
                 val request = if (it is Request) it else null
-                it.onResponseListener?.onFailure(
-                    request,
-                    ConnectException("serial port disconnect")
-                )
-            } catch (e: Exception) {
-                okSerialPort.logger.log("清理超时请求回调异常：${e.message}")
+                pendingFailures.add(request to it.onResponseListener)
             }
+            timeoutRequests.forEach {
+                val request = if (it is Request) it else null
+                pendingFailures.add(request to it.onResponseListener)
+            }
+            readyRequests.clear()
+            runningRequests.clear()
+            timeoutRequests.clear()
         }
 
-        // 清理队列
-        readyRequests.clear()
-        runningRequests.clear()
-        timeoutRequests.clear()
+        val disconnectError = ConnectException("serial port disconnect")
+        if (::coroutineScope.isInitialized) {
+            coroutineScope.launch(Dispatchers.Main) {
+                pendingFailures.forEach { (request, listener) ->
+                    try {
+                        listener?.onFailure(request, disconnectError)
+                    } catch (e: Exception) {
+                        okSerialPort.logger.log("清理请求回调异常：${e.message}")
+                    }
+                }
+            }
+        } else {
+            pendingFailures.forEach { (request, listener) ->
+                try {
+                    listener?.onFailure(request, disconnectError)
+                } catch (e: Exception) {
+                    okSerialPort.logger.log("清理请求回调异常：${e.message}")
+                }
+            }
+        }
     }
 }

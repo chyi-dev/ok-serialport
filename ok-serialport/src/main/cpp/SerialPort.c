@@ -117,6 +117,8 @@ JNIEXPORT jobject JNICALL Java_com_ok_serialport_jni_SerialPort_open
 
         // Initialize termios struct
         cfmakeraw(&cfg);
+        /* Ignore modem control lines and enable receiver (USB-TTL / no DCD). */
+        cfg.c_cflag |= (CLOCAL | CREAD);
 
         // Set data bits
         cfg.c_cflag &= ~CSIZE;
@@ -159,8 +161,7 @@ JNIEXPORT jobject JNICALL Java_com_ok_serialport_jni_SerialPort_open
                 break;
             case 1:
                 cfg.c_cflag |= (PARODD | PARENB);   //PARITY ODD
-                cfg.c_iflag &= ~IGNPAR;
-                cfg.c_iflag |= PARMRK;
+                cfg.c_iflag &= ~(IGNPAR | PARMRK);
                 cfg.c_iflag |= INPCK;
                 break;
             case 2:
