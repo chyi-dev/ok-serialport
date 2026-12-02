@@ -123,11 +123,10 @@ class SerialPortProcess(private val okSerialPort: OkSerialPort) : SerialPort(
                             blockingRequest.set(request)
                         }
                         write(request.data)
-                        // 先回调发送监听，再登记，避免回包早于 onRequest
+                        addRunningRequest(request)
                         withContext(Dispatchers.Main) {
                             okSerialPort.onDataListener?.onRequest(request.data)
                         }
-                        addRunningRequest(request)
                     } catch (e: IOException) {
                         // IO异常，可能是串口断开或设备移除
                         blockRelease(request)
