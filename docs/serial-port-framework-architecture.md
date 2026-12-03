@@ -1,6 +1,6 @@
 # 串口软件框架架构设计方案
 
-> 本文为新架构基线。目标平台 Android 直连串口，语言 Kotlin。审核通过后写入 `D:/workspace/demo/ok-serialport/docs/serial-port-framework-architecture.md`，不修改现有代码与既有设计文档。
+> 本文为新架构基线。目标平台 Android 直连串口，语言 Kotlin。本文只描述设计，不包含实现代码；不修改现有代码与既有设计文档。
 
 ## 1. 背景与目标
 
@@ -26,7 +26,7 @@
 - 全局收发监听、内置 ACK/NAK（含 ACK 后直接跟数据）、单请求自定义 ACK/NAK 处理。
 - 请求级匹配规则优先于全局规则、自定义帧组合规则。
 - 调试模式全量日志、统计模式数据快照。
-- 同步调用与接口回调两种使用方式。
+- 同步、协程与接口回调三种使用方式。
 
 ### 1.3 非目标
 
@@ -47,9 +47,9 @@
 | 6 | 发送轮询队列、发完入等待队列 | EngineLoop + `SendQueue` + `InflightTable` |
 | 7 | 读取轮询、拆包、匹配、回调 | Reader 线程 + `FrameDecoder` + `MatchEngine` + `CallbackDispatcher` |
 | 8 | 一发一收 | `expectedResponses = 1`（默认） |
-| 9 | 一发多收、数量限制 | `expectedResponses = N`，收满或空闲超时结束 |
+| 9 | 一发多收、数量限制 | `expectedResponses = N`，收满或空闲超时结束；`sendAll` 返回完整列表 |
 | 10 | 指定数据监听、多监听、可移除 | `addDataListener(rule, listener): ListenerHandle` |
-| 11 | 阻塞请求 | `exclusive()` 独占通道 + 发送门 |
+| 11 | 阻塞请求 | `exclusive()` 标记 + 发送门（与普通请求共用 FIFO 队列） |
 | 12 | 仅响应超时 | `timeoutMs`，自写完成起算 |
 | 13 | 重试与次数 | `retry(count)`，零响应时才重发 |
 | 14 | 全局收发监听 | `TrafficListener.onSend/onReceive` |
@@ -59,7 +59,7 @@
 | 18 | 自定义帧组合规则 | `FrameDecoder` 接口 + 内置实现 |
 | 19 | 调试模式全量日志 | `debug(true)`、结构化 `LogEvent`、全量 HEX |
 | 20 | 统计模式 | `stats(true)`、不可变 `SerialStats` |
-| 21 | 同步与回调两种调用 | `sendBlocking` / `sendSuspend` / `sendAsync` |
+| 21 | 同步/协程/回调调用 | `sendBlocking` / `sendSuspend` / `sendAll` / `send` |
 
 ## 3. 设计原则
 
@@ -87,7 +87,7 @@ flowchart TB
         Ctx[SessionContext 配置与生命周期]
         CM[ConnectionManager]
         SE[SessionEngine 单线程状态核心]
-        SQ[SendQueue 普通+独占]
+        SQ[SendQueue 统一 FIFO]
         IT[InflightTable]
         DQ[DeadlineQueue]
         ME[MatchEngine]
@@ -274,6 +274,7 @@ class SerialClient private constructor(...) : AutoCloseable {
     fun send(request: SerialRequest): String
     fun sendBlocking(request: SerialRequest): SerialResponse
     suspend fun sendSuspend(request: SerialRequest): SerialResponse
+    suspend fun sendAll(request: SerialRequest): List<SerialResponse>   // 收满 expectedResponses 后返回
     fun cancel(requestId: String): Boolean
 
     // ---- 监听 ----
@@ -549,18 +550,21 @@ class LengthFieldDecoder(
 
 ```kotlin
 class SendQueue(maxPending: Int) {
-    private val normal = ArrayDeque<RequestContext>()
-    private val exclusive = ArrayDeque<RequestContext>()
-    private var inflightCount = 0
+    private val queue = ArrayDeque<RequestContext>()
+    private var admittedCount = 0   // 已准入且未终态：排队 + 在途 + 待重试
 
-    fun offer(ctx: RequestContext): Boolean   // 准入：normal.size + exclusive.size + inflightCount < maxPending
-    fun pollNext(): RequestContext?           // 独占优先
+    fun offer(ctx: RequestContext): Boolean   // 准入：admittedCount < maxPending
+    fun requeueHead(ctx: RequestContext)      // 重试入队头，不再准入
+    fun pollNext(): RequestContext?           // 严格队首 FIFO
     fun remove(requestId: String): Boolean
     fun clear(): List<RequestContext>
 }
 ```
 
-- 独占队列优先：有独占请求时先发独占；普通请求按 FIFO。
+- 普通与 `exclusive` 请求共用同一 FIFO 队列，新请求严格按入队顺序发送；`exclusive` 不插队、不优先。
+- 发送门由 EngineLoop 判断；门关闭时不出队、不写入，队列顺序保持不变。
+- `admittedCount` 在请求进入终态时递减；重试不重新准入，不重复占用 `maxPending`。
+- 非阻塞重试通过 `requeueHead` 插入队首，先于尚未开始发送的请求；阻塞重试不经过队列（见 §12.3）。
 - 发送间隔 `sendIntervalMs`：两次写之间至少间隔该值（默认 0 或 10 ms），由 EngineLoop 的截止时间实现。
 - 队列满抛 `QueueFullException`（异步入口通过 `onFailure` 返回）。
 
@@ -584,7 +588,8 @@ stateDiagram-v2
     WAITING_DATA --> RETRY_WAIT: 响应超时且零响应且可重试
     WAITING_DATA --> FAILED: 超时/NAK/断线
     WAITING_DATA --> CANCELLED: cancel()
-    RETRY_WAIT --> SENDING: 重发
+    RETRY_WAIT --> QUEUED: 非阻塞重排队头
+    RETRY_WAIT --> SENDING: 阻塞重试直接重发
     RETRY_WAIT --> CANCELLED: cancel()
     RETRY_WAIT --> FAILED: 断线/关闭
     COMPLETED --> [*]
@@ -603,9 +608,9 @@ stateDiagram-v2
 ### 9.4 发送流程
 
 1. 入队：校验规则（请求级或全局至少一个）、校验 ACK 配置、生成 `requestId`。
-2. EngineLoop 出队：若存在独占请求且发送门关闭，等待。
+2. EngineLoop 出队：发送门空闲时按 FIFO 取队首；发送门关闭时不出队、不写入。
 3. 写 Transport：成功 → `writtenAt`、状态迁移、注册截止时间、`onSent`；失败 → 连接丢失流程。
-4. 独占请求写完：关闭发送门，直到终态。
+4. 独占请求写完：关闭发送门，直到该请求进入终态；期间不写任何排队请求。
 
 ## 10. 匹配与分发
 
@@ -638,7 +643,7 @@ ACK/NAK（字节级，仅 ACK 阶段）
 - 每命中一帧：`sequence++`，回调 `onResponse`。
 - `sequence == N` → `COMPLETED`，回调 `onComplete`。
 - 空闲超时（距最近一次命中）→ 若已收部分响应，`FAILED(RequestTimeoutException)`，不重试。
-- 同步 `sendBlocking` 只返回首个响应；需要完整多收时使用回调或 `sendSuspend`（返回首个）并在监听器中收集，文档明确。
+- `sendBlocking` / `sendSuspend` 只返回首个响应；协程需要完整列表时用 `sendAll`，回调方式则逐帧 `onResponse` 收集。
 
 ### 10.4 被动监听器
 
@@ -751,7 +756,8 @@ class DeadlineQueue {
 
 - ACK 阶段：NAK 或 ACK 超时 → 重发，计数加一，直到 `ackRetryCount`。
 - 数据阶段：**仅在 `receivedCount == 0`** 时允许重试；已有部分响应后超时直接失败。
-- 重试请求回到发送队列尾部（独占请求回到独占队列尾部），重新计时。
+- 非阻塞请求重试：插入发送队列头部，先于尚未开始发送的请求，重新计时；不重新准入，不重复占用 `maxPending`。
+- 阻塞（exclusive）请求重试：不进入发送队列，继续留在发送门所有者上，由 EngineLoop 直接重写；门的所有者与队列顺序不变，其他请求继续等待。
 - 每次重试都经 `TrafficListener.onSend` 与统计。
 
 ### 12.4 取消
@@ -762,13 +768,13 @@ class DeadlineQueue {
 
 ## 13. 阻塞（独占）请求
 
-- `exclusive()` 标记。
-- 入独占队列；出队优先于普通队列。
-- 写成功后关闭发送门：EngineLoop 不再写任何普通/独占请求，直到该请求进入终态。
+- `exclusive()` 只控制发送门，不控制排队位置；与普通请求共用 §9.1 的 FIFO 队列。
+- 写成功后关闭发送门：EngineLoop 不再写任何排队请求，直到该请求进入终态。
 - 接收、拆包、匹配、被动监听、全局监听不受影响。
-- 超时重试期间发送门保持关闭。
+- 超时重试期间发送门保持关闭；阻塞重试不重新入队（见 §12.3）。
 - 取消/失败/断线立即释放发送门，并恢复队列发送。
-- 若独占请求入队时已有普通请求在途：不抢占已在途请求，独占请求排在下一个发送位置；其发送门从它实际写完开始生效。
+- 入队时已有请求在途或排队：不抢占在途请求；排在前面的排队请求先发送（不等待其响应）；发送门从它实际写完开始生效。
+- 当前不提供插队/优先发送 API；以后需要时按 §20 的扩展处理。
 
 ```mermaid
 sequenceDiagram
@@ -777,17 +783,17 @@ sequenceDiagram
     participant Dev as 设备
     App->>Engine: normal A
     Engine->>Dev: write A
-    App->>Engine: exclusive B
-    Note over Engine: B 等待，A 在途
-    Dev-->>Engine: A 的响应
-    Engine->>Engine: A COMPLETED
-    Engine->>Dev: write B
-    Note over Engine: 发送门关闭
+    App->>Engine: exclusive B（入队）
+    Engine->>Dev: write B（A 的响应可尚未到达；发送门关闭）
     App->>Engine: normal C（排队）
+    Dev-->>Engine: A 的响应
+    Engine->>Engine: A COMPLETED（不影响发送门）
     Dev-->>Engine: B 的响应
     Engine->>Engine: B COMPLETED，开门
     Engine->>Dev: write C
 ```
+
+图中 B 前没有其他排队请求；若 B 入队时前面已有排队请求，则先发送它们再发送 B。
 
 ## 14. 同步 / 协程 / 回调
 
@@ -823,7 +829,7 @@ val response = client.sendBlocking(
 - 内部 `CompletableFuture.get(timeout + 缓冲)`，由 EngineLoop 完成。
 - 超时抛 `RequestTimeoutException`；失败抛对应 `SerialException`。
 - 禁止在 EngineLoop/回调线程中调用（文档警告；回调线程调用会占用回调线程但不死锁）。
-- 多收只返回首个响应。
+- 多收只返回首个响应；完整列表用 §14.4 的 `sendAll`。
 
 ### 14.3 协程挂起
 
@@ -837,7 +843,24 @@ suspend fun readStatus(): SerialResponse =
 ```
 
 - `suspendCancellableCoroutine` + `CompletableFuture`；协程取消会调用 `cancel(requestId)`。
-- 回调方式与协程方式共享同一引擎路径，行为一致。
+- `sendSuspend` / `sendAll` 与回调方式共享同一引擎路径，行为一致。
+
+### 14.4 多收挂起
+
+```kotlin
+suspend fun readAll(): List<SerialResponse> =
+    client.sendAll(
+        SerialRequest.Builder(cmd)
+            .expectedResponses(3)
+            .timeoutMs(5000)
+            .build()
+    )
+```
+
+- 等待 `expectedResponses` 帧全部到达后返回不可变列表，按 `sequence` 升序；`expectedResponses` 必须 >= 1。
+- 只有全部收到才返回；超时、NAK、断线、取消抛对应 `SerialException`。部分响应不随异常返回，需要逐帧处理时用回调。
+- 协程取消会调用 `cancel(requestId)`；独占请求同时释放发送门。
+- 持续推送、数量未知的场景不属于一发多收，使用被动 `DataListener`。
 
 ## 15. 调试与统计
 
@@ -954,7 +977,7 @@ class FrameOverflowException(...)
 | 多字节 ACK 跨 read | `AckNakDetector` 前缀缓冲，等待补齐 |
 | ACK 与数据同块 | 剥离 ACK，剩余字节继续拆包 |
 | ACK 字节与数据帧冲突 | 要求 ACK/NAK token 与帧头不歧义；提供 `ackMismatch` 统计与调试日志 |
-| 独占门持有期间入队 | 准入按“排队 + 在途”计数；超限 `QueueFullException` |
+| 发送门持有期间入队 | 准入按已准入未终态总数（排队 + 在途 + 待重试）计数；超限 `QueueFullException` |
 | 断线时排队请求 | 立即失败，不跨重连保留 |
 | 重连期间新请求 | 快速失败 `NotConnectedException` |
 | 回调抛异常 | 捕获、记日志、统计，不影响引擎与后续回调 |
@@ -981,6 +1004,11 @@ class FrameOverflowException(...)
 - `FakeTransport`：可注入读数据、捕获写数据、模拟打开失败/断开。
 - `ManualClock`/手动触发截止时间，避免 `Thread.sleep`。
 - 用例：一发一收、一发多收、阻塞门、ACK+数据、超时重试、断线清理、重连连成功/失败、取消、关闭。
+- 阻塞请求排在普通请求之后时严格 FIFO，不插队；发送门从它实际写完开始生效。
+- 普通请求 A 仍在等待响应时，紧邻其后的阻塞请求 B 可以被写出；A 的响应不影响 B 的门。
+- 阻塞请求重试期间门不释放，且重试不进入发送队列。
+- 非阻塞请求重试插入队首，先于尚未开始发送的排队请求。
+- `sendAll` 收满返回全部响应；部分响应后超时抛 `RequestTimeoutException`，不返回部分列表。
 - 断言：写序列、回调顺序、终态唯一、统计值。
 
 ### 18.3 真机验收矩阵
@@ -1037,11 +1065,11 @@ class FrameOverflowException(...)
 
 演进方向（不在本次范围）：
 
-- `Flow<SerialResponse>` 响应流。
 - 多端口会话管理与统一调度。
 - 指标导出（Prometheus/本地文件）。
 - USB/蓝牙 Transport 适配。
 - 帧校验与协议 DSL。
+- 发送优先级/插队发送（priority send），本次不实现。
 
 ## 附录 A：完整使用示例
 
@@ -1101,6 +1129,8 @@ client.send(
 
 ### A.3 一发多收
 
+回调方式逐帧处理：
+
 ```kotlin
 client.send(
     SerialRequest.Builder(cmd)
@@ -1115,6 +1145,19 @@ client.send(
         })
         .build()
 )
+```
+
+协程下也可以一次拿到完整列表：
+
+```kotlin
+val responses = client.sendAll(
+    SerialRequest.Builder(cmd)
+        .expectedResponses(3)
+        .timeoutMs(5000)
+        .matchRule { frame -> frame[0] == 0x02.toByte() }
+        .build()
+)
+responses.forEach { println("part ${it.sequence}: ${it.data.toHex()}") }
 ```
 
 ### A.4 阻塞请求
@@ -1171,11 +1214,13 @@ println("sent=${stats.requestsSent}, success=${stats.successCount}, " +
 
 已确认：
 
-1. **同步多收语义**：`sendBlocking` 只返回首个响应；完整多收走回调（逐帧 `onResponse`）。
+1. **多收语义**：`sendBlocking` / `sendSuspend` 只返回首个响应；完整多收用 `sendAll`（协程，返回完整列表）或回调逐帧 `onResponse`。
 2. **断线时排队请求**：已排队未发送的请求立即失败 `ConnectionLostException`，不跨重连保留。
 3. **回调默认线程**：独立单线程 `SerialCallback`；可通过 `callbacksOnMainThread(true)` 或自定义 Executor 覆盖。
 4. **统计关闭时**：`stats()` 返回零值快照，不抛异常。
+5. **重试排队**：非阻塞请求重试插入发送队列头部，先于尚未开始发送的请求；阻塞（exclusive）请求重试不重新入队，继续占用发送门直接重发。
+6. **Flow 适配**：本次不引入 Flow；多收使用 `sendAll`，被动监听继续使用 `DataListener`。
 
 剩余待评审（不阻塞文档产出，先按下列默认值写入）：
 
-5. **ACK token 与帧头歧义**：默认要求 ACK/NAK token 与帧头不冲突，并在 `Builder.build()` 时做可检出的冲突校验；歧义帧计入 `ackMismatch`。若你的协议确实存在冲突，需要在文档中补充“ACK 优先/数据优先”的开关。
+7. **ACK token 与帧头歧义**：默认要求 ACK/NAK token 与帧头不冲突，并在 `Builder.build()` 时做可检出的冲突校验；歧义帧计入 `ackMismatch`。若你的协议确实存在冲突，需要在文档中补充“ACK 优先/数据优先”的开关。
