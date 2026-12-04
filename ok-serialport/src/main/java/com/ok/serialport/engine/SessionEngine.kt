@@ -1,0 +1,1005 @@
+package com.ok.serialport.engine
+
+import com.ok.serialport.SerialRequest
+import com.ok.serialport.SerialResponse
+import com.ok.serialport.ack.AckAction
+import com.ok.serialport.ack.AckNakHandler
+import com.ok.serialport.ack.NakAction
+import com.ok.serialport.config.AckNakConfig
+import com.ok.serialport.config.ReadIdleAction
+import com.ok.serialport.config.SerialConfig
+import com.ok.serialport.connection.ConnectionListener
+import com.ok.serialport.connection.ConnectionManager
+import com.ok.serialport.connection.ConnectionState
+import com.ok.serialport.error.CancelledException
+import com.ok.serialport.error.ClosedException
+import com.ok.serialport.error.ConfigurationException
+import com.ok.serialport.error.ConnectException
+import com.ok.serialport.error.ConnectionLostException
+import com.ok.serialport.error.ErrorCode
+import com.ok.serialport.error.FrameOverflowException
+import com.ok.serialport.error.NakException
+import com.ok.serialport.error.NotConnectedException
+import com.ok.serialport.error.QueueFullException
+import com.ok.serialport.error.RequestTimeoutException
+import com.ok.serialport.error.SerialException
+import com.ok.serialport.error.TimeoutPhase
+import com.ok.serialport.frame.ControlTokenAware
+import com.ok.serialport.frame.ControlTokenDecoder
+import com.ok.serialport.frame.Frame
+import com.ok.serialport.frame.FrameKind
+import com.ok.serialport.frame.LengthFieldDecoder
+import com.ok.serialport.listener.CallbackDispatcher
+import com.ok.serialport.listener.DataListener
+import com.ok.serialport.listener.TrafficListener
+import com.ok.serialport.listener.UnmatchedFrameListener
+import com.ok.serialport.log.LogCategory
+import com.ok.serialport.log.LogEvent
+import com.ok.serialport.log.LogLevel
+import com.ok.serialport.match.FrameFilter
+import com.ok.serialport.match.MatchEngine
+import com.ok.serialport.stats.SerialStats
+import com.ok.serialport.stats.StatsCollector
+import com.ok.serialport.transport.Transport
+import java.io.IOException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+internal class SessionEngine(
+    private val config: SerialConfig,
+    private val transport: Transport,
+    private val clock: NanoClock,
+    executor: Executor
+) {
+    private val commands = LinkedBlockingQueue<EngineCommand>(4096)
+    private val callbacks = CallbackDispatcher(executor) { slow, error, depth ->
+        commands.offer(EngineCommand.CallbackNote(slow, error, depth))
+    }
+    private val sendQueue = SendQueue(config.maxPendingRequests)
+    private val inflight = InflightTable()
+    private val deadlines = DeadlineQueue()
+    private val matchEngine = MatchEngine()
+    private val collector = StatsCollector()
+    private val connectionManager = ConnectionManager(transport, commands)
+    private val stopThreads = AtomicBoolean(false)
+    private val readerGeneration = AtomicLong(0)
+    private val writer = Writer(transport, commands, clock, stopThreads)
+    private val globalDeadlines = HashMap<DeadlineKind, Long>()
+    private val connectionListeners = ArrayList<ConnectionListener>()
+    private val trafficListeners = ArrayList<TrafficListener>()
+    private val dataListeners = ArrayList<DataRegistration>()
+    private val unmatchedListeners = ArrayList<UnmatchedFrameListener>()
+    private val connectWaiters = ArrayList<CompletableFuture<Boolean>>()
+
+    @Volatile var stateSnapshot: ConnectionState = ConnectionState.IDLE
+        private set
+
+    @Volatile private var statsSnapshot: SerialStats = SerialStats.zero()
+    @Volatile private var engineThread: Thread? = null
+    @Volatile private var permanentlyClosed = false
+
+    private var running = true
+    private var closeStarted = false
+    private var connectionGeneration = 0L
+    private var reconnectAttempts = 0
+    private var writeBlocked = false
+    private var sendGateOwner: String? = null
+    private var ackHolders = 0
+    private var nextSendAt = 0L
+    private var consecutiveIoErrors = 0
+    private var bulkFail = false
+    private var pendingAdvance: CompletableFuture<Unit>? = null
+    private lateinit var readerThread: Thread
+    private lateinit var writerThread: Thread
+
+    fun start() {
+        connectionManager.start()
+        readerThread = Thread({
+            Reader(transport, commands, stopThreads, readerGeneration, config.readIdleTimeoutMs).loop()
+        }, "SerialReader").apply { isDaemon = true; start() }
+        writerThread = Thread({ writer.loop() }, "SerialWriter").apply { isDaemon = true; start() }
+        Thread({ loop() }, "SerialEngine").apply { isDaemon = true; start() }
+        publishStats()
+    }
+
+    fun state(): ConnectionState = stateSnapshot
+
+    fun isPermanentlyClosed(): Boolean = permanentlyClosed
+
+    fun markClosed(): Boolean {
+        if (permanentlyClosed) return false
+        permanentlyClosed = true
+        return true
+    }
+
+    fun stats(): SerialStats = if (config.statsEnabled) statsSnapshot else SerialStats.zero()
+
+    fun ensureCallable() {
+        val current = Thread.currentThread()
+        if (current == engineThread || callbacks.isCallbackThread()) {
+            throw ConfigurationException("blocking call on engine or callback thread")
+        }
+    }
+
+    fun offer(command: EngineCommand): Boolean = commands.offer(command)
+
+    fun put(command: EngineCommand) {
+        commands.put(command)
+    }
+
+    private fun loop() {
+        engineThread = Thread.currentThread()
+        while (running) {
+            var handled = 0
+            while (handled < MAX_EVENTS_PER_TURN) {
+                val event = commands.poll() ?: break
+                handle(event)
+                handled++
+            }
+            expireDeadlines()
+            if (handled == 0) {
+                val wait = deadlines.nearestRemainingNanos(clock.nanoTime())
+                try {
+                    commands.poll(wait, TimeUnit.NANOSECONDS)?.let(::handle)
+                } catch (_: InterruptedException) {
+                    return
+                }
+                expireDeadlines()
+            }
+        }
+    }
+
+    private fun handle(command: EngineCommand) {
+        try {
+            dispatch(command)
+        } catch (overflow: FrameOverflowException) {
+            onConnectionLost("frame overflow", overflow)
+        } catch (error: Throwable) {
+            log(LogCategory.CONN, LogLevel.ERROR, "engine ${error.message}", null, null)
+        }
+    }
+
+    private fun dispatch(command: EngineCommand) {
+        when (command) {
+            is EngineCommand.Send -> onSend(command.ctx)
+            is EngineCommand.Cancel -> onCancel(command.requestId, command.future)
+            is EngineCommand.Connect -> onConnect(command.waiter)
+            EngineCommand.Disconnect -> onDisconnect()
+            is EngineCommand.Close -> onClose(command.done)
+            is EngineCommand.CloseFinalize -> onCloseFinalize(command.done)
+            EngineCommand.ResetStats -> {
+                collector.reset()
+                publishStats()
+            }
+            is EngineCommand.AdvanceClock -> {
+                clock.advanceTo(command.toNanos)
+                pendingAdvance = command.done
+            }
+            is EngineCommand.BytesReceived -> onBytes(command.generation, command.chunk)
+            is EngineCommand.ReadIdle -> onReadIdle(command.generation)
+            is EngineCommand.ReadFailed -> onReadFailed(command.generation, command.error)
+            is EngineCommand.WriteCompleted -> onWriteCompleted(command.generation, command.requestId, command.writtenAtNanos)
+            is EngineCommand.WriteFailed -> onWriteFailed(command.generation, command.requestId, command.error)
+            is EngineCommand.OpenResult -> onOpenResult(command.generation, command.success, command.error)
+            is EngineCommand.AddConnectionListener -> connectionListeners.add(command.listener)
+            is EngineCommand.RemoveConnectionListener -> connectionListeners.remove(command.listener)
+            is EngineCommand.AddTrafficListener -> trafficListeners.add(command.listener)
+            is EngineCommand.RemoveTrafficListener -> trafficListeners.remove(command.listener)
+            is EngineCommand.AddDataListener -> dataListeners.add(DataRegistration(command.filter, command.listener))
+            is EngineCommand.RemoveDataListener -> dataListeners.removeAll { it.listener === command.listener }
+            is EngineCommand.AddUnmatchedListener -> unmatchedListeners.add(command.listener)
+            is EngineCommand.RemoveUnmatchedListener -> unmatchedListeners.remove(command.listener)
+            is EngineCommand.CallbackNote -> onCallbackNote(command.slow, command.error, command.depth)
+        }
+    }
+
+    private fun onConnect(waiter: CompletableFuture<Boolean>?) {
+        if (permanentlyClosed) {
+            waiter?.completeExceptionally(ClosedException())
+            return
+        }
+        when (stateSnapshot) {
+            ConnectionState.CONNECTING, ConnectionState.RECONNECT_WAIT -> track(waiter)
+            ConnectionState.CONNECTED -> waiter?.complete(true)
+            ConnectionState.IDLE, ConnectionState.FAILED, ConnectionState.LOST, ConnectionState.CLOSED -> {
+                reconnectAttempts = 0
+                startOpen(waiter)
+            }
+        }
+    }
+
+    private fun startOpen(waiter: CompletableFuture<Boolean>?) {
+        track(waiter)
+        stateSnapshot = ConnectionState.CONNECTING
+        connectionGeneration++
+        val generation = connectionGeneration
+        count { connectAttempts++ }
+        log(LogCategory.CONN, LogLevel.INFO, "opening generation $generation", null, null)
+        connectionManager.requestOpen(generation, config)
+    }
+
+    private fun onOpenResult(generation: Long, success: Boolean, error: Throwable?) {
+        if (generation != connectionGeneration || permanentlyClosed || stateSnapshot != ConnectionState.CONNECTING) return
+        if (!success) {
+            scheduleReconnect(error)
+            return
+        }
+        val attempt = reconnectAttempts
+        reconnectAttempts = 0
+        consecutiveIoErrors = 0
+        stateSnapshot = ConnectionState.CONNECTED
+        readerGeneration.set(generation)
+        count { connectSuccesses++ }
+        if (attempt > 0) {
+            eachConnection { it.onReconnectSucceeded(attempt) }
+        }
+        eachConnection { it.onConnected(config.devicePath) }
+        completeWaiters(true)
+        pumpSend()
+    }
+
+    private fun scheduleReconnect(error: Throwable?) {
+        if (permanentlyClosed) return
+        val policy = config.reconnectPolicy
+        if (policy.maxAttempts > 0 && reconnectAttempts >= policy.maxAttempts) {
+            stateSnapshot = ConnectionState.FAILED
+            eachConnection { it.onReconnectFailed(error ?: IOException("open failed")) }
+            completeWaiters(false)
+            return
+        }
+        reconnectAttempts++
+        val delay = policy.delayFor(reconnectAttempts)
+        stateSnapshot = ConnectionState.RECONNECT_WAIT
+        count { reconnects++ }
+        eachConnection { it.onReconnecting(reconnectAttempts, delay) }
+        scheduleGlobal(DeadlineKind.RECONNECT, clock.nanoTime() + delay * 1_000_000L)
+    }
+
+    private fun onReconnectDue() {
+        if (stateSnapshot != ConnectionState.RECONNECT_WAIT || permanentlyClosed) return
+        failSession { ConnectionLostException(it.request.requestId, "reconnect") }
+        startOpen(null)
+    }
+
+    private fun onDisconnect() {
+        if (permanentlyClosed) return
+        if (stateSnapshot == ConnectionState.IDLE || stateSnapshot == ConnectionState.FAILED || stateSnapshot == ConnectionState.CLOSED) {
+            stateSnapshot = ConnectionState.CLOSED
+            return
+        }
+        failSession { ConnectionLostException(it.request.requestId, "manual") }
+        reconnectAttempts = 0
+        stateSnapshot = ConnectionState.CLOSED
+        eachConnection { it.onDisconnected("manual", null) }
+        completeWaiters(false)
+        connectionManager.requestClose(CompletableFuture())
+    }
+
+    private fun onClose(done: CompletableFuture<Unit>) {
+        if (closeStarted) {
+            done.complete(Unit)
+            return
+        }
+        closeStarted = true
+        permanentlyClosed = true
+        stopThreads.set(true)
+        readerGeneration.set(0)
+        failSession { ClosedException(it.request.requestId) }
+        stateSnapshot = ConnectionState.CLOSED
+        val waiters = connectWaiters.toList()
+        connectWaiters.clear()
+        for (waiter in waiters) {
+            if (!waiter.isDone) waiter.completeExceptionally(ClosedException())
+        }
+        val reader = readerThread
+        val writerThread = this.writerThread
+        Thread({
+            try {
+                reader.join(2_000)
+                writerThread.join(2_000)
+            } catch (_: InterruptedException) {
+            }
+            val closed = CompletableFuture<Unit>()
+            connectionManager.requestClose(closed)
+            try {
+                closed.get(2_000, TimeUnit.MILLISECONDS)
+            } catch (_: Throwable) {
+            }
+            commands.offer(EngineCommand.CloseFinalize(done))
+        }, "SerialClose").apply { isDaemon = true }.start()
+    }
+
+    private fun onCloseFinalize(done: CompletableFuture<Unit>) {
+        callbacks.drain(15_000)
+        connectionManager.stop()
+        running = false
+        done.complete(Unit)
+    }
+
+    private fun onConnectionLost(reason: String, error: Throwable?) {
+        if (permanentlyClosed || stateSnapshot != ConnectionState.CONNECTED) return
+        failSession { ConnectionLostException(it.request.requestId, reason, error) }
+        count { connectionLostCount++ }
+        stateSnapshot = ConnectionState.LOST
+        eachConnection { it.onDisconnected(reason, error) }
+        connectionManager.requestClose(CompletableFuture())
+        scheduleReconnect(error)
+    }
+
+    private fun failSession(errorFor: (RequestContext) -> SerialException) {
+        readerGeneration.set(0)
+        writer.clearSlot()
+        writeBlocked = false
+        nextSendAt = 0
+        cancelGlobal(DeadlineKind.RECONNECT)
+        cancelGlobal(DeadlineKind.SEND_INTERVAL)
+        failAll(errorFor)
+        deadlines.cancelAll()
+        sendGateOwner = null
+        ackHolders = 0
+        config.frameDecoder.reset()
+        connectionGeneration++
+    }
+
+    private fun onSend(ctx: RequestContext) {
+        if (permanentlyClosed) {
+            failImmediate(ctx, ClosedException(ctx.request.requestId))
+            return
+        }
+        if (stateSnapshot != ConnectionState.CONNECTED) {
+            failImmediate(ctx, errorForState(ctx.request.requestId))
+            return
+        }
+        if (!sendQueue.offer(ctx)) {
+            failImmediate(ctx, QueueFullException(ctx.request.requestId))
+            return
+        }
+        count {
+            requestsQueued++
+            noteQueue(sendQueue.size)
+        }
+        log(LogCategory.QUEUE, LogLevel.DEBUG, "queued size=${sendQueue.size}", null, ctx.request.requestId)
+        pumpSend()
+    }
+
+    private fun onCancel(requestId: String, future: CompletableFuture<Boolean>) {
+        if (permanentlyClosed) {
+            future.completeExceptionally(ClosedException(requestId))
+            return
+        }
+        val ctx = inflight.get(requestId) ?: sendQueue.find(requestId)
+        if (ctx == null || ctx.state.terminal) {
+            future.complete(false)
+            return
+        }
+        future.complete(true)
+        finish(ctx, RequestState.CANCELLED, null)
+    }
+
+    private fun pumpSend() {
+        if (permanentlyClosed || stateSnapshot != ConnectionState.CONNECTED || writeBlocked) return
+        val now = clock.nanoTime()
+        if (now < nextSendAt) {
+            scheduleGlobal(DeadlineKind.SEND_INTERVAL, nextSendAt)
+            return
+        }
+        val ownerId = sendGateOwner
+        if (ownerId != null) {
+            val owner = inflight.get(ownerId)
+            if (owner != null && owner.state == RequestState.RETRY_WAIT) beginWrite(owner)
+            return
+        }
+        val next = sendQueue.pollNext(::canSend) ?: return
+        beginWrite(next)
+    }
+
+    private fun canSend(ctx: RequestContext): Boolean {
+        if (!needsAck(ctx)) return true
+        if (ctx.holdsAckGate) return true
+        return ackHolders < config.ackConcurrency
+    }
+
+    private fun beginWrite(ctx: RequestContext) {
+        ctx.state = RequestState.SENDING
+        if (inflight.get(ctx.request.requestId) == null) inflight.add(ctx)
+        if (needsAck(ctx)) {
+            val (acks, naks) = resolveTokens(ctx.request)
+            val decoder = config.frameDecoder
+            if (decoder is ControlTokenAware) decoder.arm(acks, naks)
+            if (!ctx.holdsAckGate) {
+                ctx.holdsAckGate = true
+                ackHolders++
+            }
+        }
+        if (ctx.request.exclusive) sendGateOwner = ctx.request.requestId
+        val job = WriteJob(
+            connectionGeneration,
+            ctx.request.requestId,
+            ctx.request.payload,
+            writeTimeoutMs(ctx.request.payload.size)
+        )
+        if (!writer.offer(job)) {
+            writeBlocked = true
+            if (ctx.request.exclusive) {
+                ctx.state = RequestState.RETRY_WAIT
+            } else {
+                inflight.remove(ctx.request.requestId)
+                ctx.state = RequestState.QUEUED
+                sendQueue.requeueHead(ctx)
+            }
+            return
+        }
+        writeBlocked = true
+        log(LogCategory.IO, LogLevel.DEBUG, "handoff ${ctx.request.payload.size} bytes", ctx.request.payload, ctx.request.requestId)
+    }
+
+    private fun onWriteCompleted(generation: Long, requestId: String, writtenAt: Long) {
+        writeBlocked = false
+        if (generation != connectionGeneration) {
+            pumpSend()
+            return
+        }
+        val ctx = inflight.get(requestId)
+        if (ctx == null || ctx.state.terminal) {
+            pumpSend()
+            return
+        }
+        ctx.writtenAtNanos = writtenAt
+        count {
+            requestsSent++
+            bytesSent += ctx.request.payload.size.toLong()
+        }
+        postRequest(ctx) { it.onSent(ctx.request.requestId) }
+        postTrafficSend(ctx, writtenAt)
+        if (config.sendIntervalMs > 0) nextSendAt = writtenAt + config.sendIntervalMs * 1_000_000L
+        when {
+            ctx.request.expectedResponses == 0 -> finish(ctx, RequestState.COMPLETED, null)
+            needsAck(ctx) -> {
+                ctx.state = RequestState.WAITING_ACK
+                val ackMs = ackConfig(ctx).ackTimeoutMs
+                schedule(ctx, DeadlineKind.ACK, writtenAt + ackMs * 1_000_000L)
+                schedule(ctx, DeadlineKind.RESPONSE, writtenAt + ctx.request.timeoutMs * 1_000_000L)
+                drainEarly(ctx)
+                pumpSend()
+            }
+            else -> {
+                ctx.state = RequestState.WAITING_DATA
+                schedule(ctx, DeadlineKind.RESPONSE, writtenAt + ctx.request.timeoutMs * 1_000_000L)
+                scheduleIdle(ctx)
+                drainEarly(ctx)
+                pumpSend()
+            }
+        }
+    }
+
+    private fun onWriteFailed(generation: Long, requestId: String, error: Throwable) {
+        writeBlocked = false
+        if (generation != connectionGeneration) {
+            pumpSend()
+            return
+        }
+        log(LogCategory.IO, LogLevel.ERROR, "write failed ${error.message}", null, requestId)
+        onConnectionLost("write", error)
+    }
+
+    private fun onBytes(generation: Long, chunk: ByteArray) {
+        if (generation != connectionGeneration || stateSnapshot != ConnectionState.CONNECTED) return
+        consecutiveIoErrors = 0
+        count { bytesReceived += chunk.size.toLong() }
+        log(LogCategory.IO, LogLevel.DEBUG, "read ${chunk.size}", chunk, null)
+        val at = clock.nanoTime()
+        for (listener in trafficListeners.toList()) {
+            val copy = chunk.copyOf()
+            callbacks.postDroppable {
+                try {
+                    listener.onReceive(copy, at)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val frames = config.frameDecoder.feed(chunk)
+        noteDecoderStats(frames.size)
+        for (frame in frames) dispatchFrame(stamp(frame), notify = true)
+    }
+
+    private fun onReadIdle(generation: Long) {
+        if (generation != connectionGeneration || stateSnapshot != ConnectionState.CONNECTED) return
+        if (config.readIdleTimeoutMs <= 0) return
+        when (config.readIdleAction) {
+            ReadIdleAction.IGNORE -> log(LogCategory.IO, LogLevel.DEBUG, "read idle", null, null)
+            ReadIdleAction.LOST -> onConnectionLost("read idle", null)
+            ReadIdleAction.PROBE -> {
+                val probe = config.readIdleProbe
+                if (probe == null) {
+                    log(LogCategory.IO, LogLevel.WARN, "probe missing, treated as ignore", null, null)
+                    return
+                }
+                val healthy = try {
+                    probe()
+                } catch (error: Throwable) {
+                    log(LogCategory.IO, LogLevel.WARN, "probe failed ${error.message}", null, null)
+                    false
+                }
+                if (!healthy) onConnectionLost("probe", null)
+            }
+        }
+    }
+
+    private fun onReadFailed(generation: Long, error: Throwable) {
+        if (generation != connectionGeneration || stateSnapshot != ConnectionState.CONNECTED) return
+        consecutiveIoErrors++
+        log(LogCategory.IO, LogLevel.WARN, "read error $consecutiveIoErrors ${error.message}", null, null)
+        if (consecutiveIoErrors >= config.ioErrorThreshold) onConnectionLost("io", error)
+    }
+
+    private fun dispatchFrame(frame: Frame, notify: Boolean) {
+        if (frame.kind != FrameKind.DATA) {
+            if (handleControl(frame)) return
+            if (stashIfSending(frame)) return
+            log(LogCategory.ACK, LogLevel.DEBUG, "ack mismatch", frame.bytes, null)
+            return
+        }
+        if (notify) notifyDataListeners(frame.bytes)
+        val matched = matchEngine.match(frame.bytes, waitingData(), config.defaultMatchRule)
+        if (matched != null) {
+            log(LogCategory.MATCH, LogLevel.DEBUG, "matched", frame.bytes, matched.request.requestId)
+            onDataMatched(matched, frame)
+            return
+        }
+        if (stashIfSending(frame)) return
+        count { unmatchedFrames++ }
+        log(LogCategory.MATCH, LogLevel.DEBUG, "unmatched", frame.bytes, null)
+        val at = frame.receivedAtNanos
+        for (listener in unmatchedListeners.toList()) {
+            val copy = frame.bytes.copyOf()
+            callbacks.postReliable { listener.onUnmatched(copy, at) }
+        }
+    }
+
+    private fun handleControl(frame: Frame): Boolean {
+        val waiting = inflight.values().filter { it.state == RequestState.WAITING_ACK }
+        if (waiting.isEmpty()) return false
+        val withHandler = waiting.filter { it.request.ackNakHandler != null }
+        val targets = when {
+            withHandler.isNotEmpty() -> withHandler
+            waiting.size == 1 -> waiting
+            else -> {
+                log(LogCategory.ACK, LogLevel.DEBUG, "ack not attributed", frame.bytes, null)
+                return true
+            }
+        }
+        for (ctx in targets) {
+            val handler = ctx.request.ackNakHandler ?: defaultHandler(ctx)
+            val kind = try {
+                handler.classify(frame)
+            } catch (error: Throwable) {
+                log(LogCategory.ACK, LogLevel.ERROR, "classify ${error.message}", null, ctx.request.requestId)
+                continue
+            }
+            when (kind) {
+                FrameKind.ACK -> {
+                    applyAck(ctx, handler, frame)
+                    return true
+                }
+                FrameKind.NAK -> {
+                    applyNak(ctx, handler, frame)
+                    return true
+                }
+                FrameKind.DATA -> continue
+            }
+        }
+        return false
+    }
+
+    private fun applyAck(ctx: RequestContext, handler: AckNakHandler, frame: Frame) {
+        val action = try {
+            handler.onAck(ctx.request, frame)
+        } catch (error: Throwable) {
+            log(LogCategory.ACK, LogLevel.ERROR, "onAck ${error.message}", null, ctx.request.requestId)
+            return
+        }
+        log(LogCategory.ACK, LogLevel.DEBUG, "ack $action", frame.bytes, ctx.request.requestId)
+        when (action) {
+            AckAction.Complete -> {
+                deliverResponse(ctx, frame.bytes, frame.receivedAtNanos)
+                finish(ctx, RequestState.COMPLETED, null)
+            }
+            AckAction.AwaitData -> {
+                ctx.state = RequestState.WAITING_DATA
+                ctx.deadlines.remove(DeadlineKind.ACK)?.let { deadlines.cancel(it) }
+                scheduleIdle(ctx)
+                refreshArm()
+            }
+        }
+    }
+
+    private fun applyNak(ctx: RequestContext, handler: AckNakHandler, frame: Frame) {
+        count { nakCount++ }
+        val action = try {
+            handler.onNak(ctx.request, frame)
+        } catch (error: Throwable) {
+            log(LogCategory.ACK, LogLevel.ERROR, "onNak ${error.message}", null, ctx.request.requestId)
+            NakAction.Fail
+        }
+        log(LogCategory.ACK, LogLevel.DEBUG, "nak $action", frame.bytes, ctx.request.requestId)
+        when (action) {
+            NakAction.Retry -> retransmit(ctx, ackPhase = true)
+            NakAction.Fail -> finish(ctx, RequestState.FAILED, NakException(ctx.request.requestId))
+        }
+    }
+
+    private fun onDataMatched(ctx: RequestContext, frame: Frame) {
+        deliverResponse(ctx, frame.bytes, frame.receivedAtNanos)
+        if (ctx.state.terminal) return
+        if (ctx.receivedCount >= ctx.request.expectedResponses) {
+            finish(ctx, RequestState.COMPLETED, null)
+        }
+    }
+
+    private fun deliverResponse(ctx: RequestContext, bytes: ByteArray, at: Long) {
+        ctx.receivedCount++
+        ctx.lastResponseNanos = at
+        val elapsed = if (ctx.writtenAtNanos == 0L) 0L else (at - ctx.writtenAtNanos) / 1_000_000L
+        val response = SerialResponse(
+            requestId = ctx.request.requestId,
+            tag = ctx.request.tag,
+            data = bytes,
+            sequence = ctx.receivedCount,
+            receivedAtNanos = at,
+            elapsedMs = elapsed
+        )
+        ctx.responses.add(response)
+        count {
+            responsesReceived++
+            recordLatency(elapsed)
+        }
+        postRequest(ctx) { it.onResponse(response) }
+        scheduleIdle(ctx)
+    }
+
+    private fun stashIfSending(frame: Frame): Boolean {
+        val sending = inflight.values().firstOrNull {
+            it.state == RequestState.SENDING && it.request.expectedResponses > 0
+        } ?: return false
+        sending.earlyFrames.add(frame)
+        return true
+    }
+
+    private fun drainEarly(ctx: RequestContext) {
+        if (ctx.earlyFrames.isEmpty()) return
+        val frames = ctx.earlyFrames.toList()
+        ctx.earlyFrames.clear()
+        for (frame in frames) {
+            if (ctx.state.terminal) break
+            dispatchFrame(frame, notify = false)
+        }
+    }
+
+    private fun retransmit(ctx: RequestContext, ackPhase: Boolean) {
+        if (ctx.state.terminal) return
+        if (ackPhase) ctx.ackRetriesUsed++ else ctx.dataRetriesUsed++
+        count { retryCount++ }
+        cancelDeadlines(ctx)
+        ctx.receivedCount = 0
+        ctx.responses.clear()
+        ctx.state = RequestState.RETRY_WAIT
+        log(LogCategory.TIMEOUT, LogLevel.INFO, "retry ack=$ackPhase", ctx.request.payload, ctx.request.requestId)
+        if (ctx.request.exclusive || sendGateOwner == ctx.request.requestId) {
+            if (!writeBlocked) beginWrite(ctx)
+            return
+        }
+        inflight.remove(ctx.request.requestId)
+        sendQueue.requeueHead(ctx)
+        pumpSend()
+    }
+
+    private fun onAckTimeout(ctx: RequestContext) {
+        if (ctx.state != RequestState.WAITING_ACK) return
+        val cfg = ackConfig(ctx)
+        if (ctx.ackRetriesUsed < cfg.ackRetryCount) retransmit(ctx, ackPhase = true)
+        else finish(ctx, RequestState.FAILED, RequestTimeoutException(TimeoutPhase.ACK, ctx.request.requestId))
+    }
+
+    private fun onDataTimeout(ctx: RequestContext) {
+        if (ctx.state != RequestState.WAITING_DATA) return
+        if (ctx.receivedCount == 0 && ctx.dataRetriesUsed < ctx.request.retryCount) {
+            retransmit(ctx, ackPhase = false)
+        } else {
+            finish(ctx, RequestState.FAILED, RequestTimeoutException(TimeoutPhase.DATA, ctx.request.requestId))
+        }
+    }
+
+    private fun onTotalTimeout(ctx: RequestContext) {
+        when (ctx.state) {
+            RequestState.WAITING_ACK ->
+                finish(ctx, RequestState.FAILED, RequestTimeoutException(TimeoutPhase.ACK, ctx.request.requestId))
+            RequestState.WAITING_DATA -> onDataTimeout(ctx)
+            else -> Unit
+        }
+    }
+
+    private fun expireDeadlines() {
+        val now = clock.nanoTime()
+        for (item in deadlines.pollExpired(now)) {
+            when (item.kind) {
+                DeadlineKind.RECONNECT -> onReconnectDue()
+                DeadlineKind.SEND_INTERVAL -> pumpSend()
+                DeadlineKind.RETRY -> Unit
+                else -> {
+                    val ctx = inflight.get(item.requestId) ?: continue
+                    if (ctx.deadlines[item.kind] != item.handle) continue
+                    ctx.deadlines.remove(item.kind)
+                    when (item.kind) {
+                        DeadlineKind.ACK -> onAckTimeout(ctx)
+                        DeadlineKind.DATA -> onDataTimeout(ctx)
+                        DeadlineKind.RESPONSE -> onTotalTimeout(ctx)
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        val advance = pendingAdvance
+        pendingAdvance = null
+        advance?.complete(Unit)
+    }
+
+    private fun finish(ctx: RequestContext, outcome: RequestState, error: SerialException?) {
+        if (ctx.state.terminal) return
+        ctx.state = outcome
+        cancelDeadlines(ctx)
+        ctx.earlyFrames.clear()
+        inflight.remove(ctx.request.requestId)
+        sendQueue.remove(ctx.request.requestId)
+        sendQueue.releaseAdmission()
+        if (sendGateOwner == ctx.request.requestId) sendGateOwner = null
+        val heldAck = ctx.holdsAckGate
+        ctx.holdsAckGate = false
+        if (heldAck && ackHolders > 0) ackHolders--
+        if (heldAck && !bulkFail) refreshArm()
+        when (outcome) {
+            RequestState.COMPLETED -> {
+                count { successCount++ }
+                if (!ctx.future.isDone) ctx.future.complete(ctx.responses.toList())
+                postRequest(ctx) { it.onComplete(ctx.request.requestId) }
+            }
+            RequestState.CANCELLED -> {
+                val failure = CancelledException(ctx.request.requestId)
+                count { cancelledCount++ }
+                if (!ctx.future.isDone) ctx.future.completeExceptionally(failure)
+                postRequest(ctx) { it.onFailure(ctx.request.requestId, failure) }
+            }
+            RequestState.FAILED -> {
+                val failure = error ?: ConnectionLostException(ctx.request.requestId)
+                count {
+                    failureCount++
+                    if (failure is RequestTimeoutException) timeoutCount++
+                }
+                if (!ctx.future.isDone) ctx.future.completeExceptionally(failure)
+                postRequest(ctx) { it.onFailure(ctx.request.requestId, failure) }
+            }
+            else -> Unit
+        }
+        log(LogCategory.QUEUE, LogLevel.INFO, "terminal $outcome", null, ctx.request.requestId)
+        if (!bulkFail) pumpSend()
+    }
+
+    private fun failImmediate(ctx: RequestContext, error: SerialException) {
+        ctx.state = RequestState.FAILED
+        count { failureCount++ }
+        if (!ctx.future.isDone) ctx.future.completeExceptionally(error)
+        postRequest(ctx) { it.onFailure(ctx.request.requestId, error) }
+    }
+
+    private fun failAll(errorFor: (RequestContext) -> SerialException) {
+        bulkFail = true
+        try {
+            val all = sendQueue.clear() + inflight.clear()
+            val seen = HashSet<String>()
+            for (ctx in all) {
+                if (!seen.add(ctx.request.requestId) || ctx.state.terminal) continue
+                finish(ctx, RequestState.FAILED, errorFor(ctx))
+            }
+        } finally {
+            bulkFail = false
+        }
+        sendQueue.resetAdmission()
+    }
+
+    private fun refreshArm() {
+        val stillWaiting = inflight.values().filter {
+            it.state == RequestState.WAITING_ACK ||
+                (it.state == RequestState.SENDING && it.holdsAckGate)
+        }
+        val aware = config.frameDecoder as? ControlTokenAware ?: return
+        if (stillWaiting.isEmpty()) {
+            aware.disarm()
+            val decoder = config.frameDecoder
+            if (decoder is ControlTokenDecoder) {
+                for (frame in decoder.takeResidue()) dispatchFrame(stamp(frame), notify = true)
+            }
+        } else {
+            val ctx = stillWaiting.last()
+            val (acks, naks) = resolveTokens(ctx.request)
+            aware.arm(acks, naks)
+        }
+    }
+
+    private fun notifyDataListeners(frame: ByteArray) {
+        for (registration in dataListeners.toList()) {
+            val matches = try {
+                registration.filter.matches(frame)
+            } catch (_: Throwable) {
+                false
+            }
+            if (!matches) continue
+            val copy = frame.copyOf()
+            val listener = registration.listener
+            callbacks.postReliable { listener.onData(copy) }
+        }
+    }
+
+    private fun waitingData(): List<RequestContext> {
+        return inflight.values().filter { it.state == RequestState.WAITING_DATA }
+    }
+
+    private fun needsAck(ctx: RequestContext): Boolean {
+        return ctx.request.ackNakHandler != null ||
+            ctx.request.ackNakConfig != null ||
+            config.defaultAckNak != null
+    }
+
+    private fun ackConfig(ctx: RequestContext): AckNakConfig {
+        return ctx.request.ackNakConfig ?: config.defaultAckNak ?: AckNakConfig()
+    }
+
+    private fun resolveTokens(request: SerialRequest): Pair<List<ByteArray>, List<ByteArray>> {
+        val local = request.ackNakConfig
+        val global = config.defaultAckNak
+        val acks = if (local != null && local.ackTokens.isNotEmpty()) local.ackTokens
+        else global?.ackTokens.orEmpty()
+        val naks = if (local != null && local.nakTokens.isNotEmpty()) local.nakTokens
+        else global?.nakTokens.orEmpty()
+        return acks to naks
+    }
+
+    private fun defaultHandler(ctx: RequestContext): AckNakHandler {
+        val cfg = ackConfig(ctx)
+        return object : AckNakHandler {
+            override fun classify(frame: Frame): FrameKind = frame.kind
+            override fun onAck(request: SerialRequest, consumed: Frame): AckAction {
+                return if (cfg.waitDataAfterAck) AckAction.AwaitData else AckAction.Complete
+            }
+            override fun onNak(request: SerialRequest, consumed: Frame): NakAction {
+                return if (ctx.ackRetriesUsed < cfg.ackRetryCount) NakAction.Retry else NakAction.Fail
+            }
+        }
+    }
+
+    private fun errorForState(requestId: String): SerialException {
+        return when (stateSnapshot) {
+            ConnectionState.IDLE -> NotConnectedException(requestId)
+            ConnectionState.CONNECTING -> ConnectException(ErrorCode.CONNECTING, requestId, "connecting")
+            ConnectionState.LOST -> ConnectionLostException(requestId)
+            ConnectionState.RECONNECT_WAIT -> ConnectException(ErrorCode.RECONNECT_WAIT, requestId, "reconnecting")
+            ConnectionState.FAILED -> ConnectException(ErrorCode.CONNECT_FAILED, requestId, "connect failed")
+            ConnectionState.CLOSED -> ClosedException(requestId)
+            ConnectionState.CONNECTED -> NotConnectedException(requestId)
+        }
+    }
+
+    private fun schedule(ctx: RequestContext, kind: DeadlineKind, atNanos: Long) {
+        ctx.deadlines.remove(kind)?.let { deadlines.cancel(it) }
+        ctx.deadlines[kind] = deadlines.schedule(atNanos, ctx.request.requestId, kind)
+    }
+
+    private fun scheduleIdle(ctx: RequestContext) {
+        val idle = ctx.request.idleTimeoutMs ?: return
+        val base = if (ctx.lastResponseNanos > 0) ctx.lastResponseNanos else clock.nanoTime()
+        schedule(ctx, DeadlineKind.DATA, base + idle * 1_000_000L)
+    }
+
+    private fun scheduleGlobal(kind: DeadlineKind, atNanos: Long) {
+        cancelGlobal(kind)
+        globalDeadlines[kind] = deadlines.schedule(atNanos, "", kind)
+    }
+
+    private fun cancelGlobal(kind: DeadlineKind) {
+        globalDeadlines.remove(kind)?.let { deadlines.cancel(it) }
+    }
+
+    private fun cancelDeadlines(ctx: RequestContext) {
+        for (handle in ctx.deadlines.values) deadlines.cancel(handle)
+        ctx.deadlines.clear()
+    }
+
+    private fun track(waiter: CompletableFuture<Boolean>?) {
+        if (waiter != null && !waiter.isDone) connectWaiters.add(waiter)
+    }
+
+    private fun completeWaiters(connected: Boolean) {
+        val waiters = connectWaiters.toList()
+        connectWaiters.clear()
+        for (waiter in waiters) {
+            if (!waiter.isDone) waiter.complete(connected)
+        }
+    }
+
+    private fun postRequest(ctx: RequestContext, block: (com.ok.serialport.listener.ResponseListener) -> Unit) {
+        val listener = ctx.request.listener ?: return
+        callbacks.postReliable { block(listener) }
+    }
+
+    private fun postTrafficSend(ctx: RequestContext, at: Long) {
+        val copy = ctx.request.payload.copyOf()
+        for (listener in trafficListeners.toList()) {
+            callbacks.postDroppable { listener.onSend(ctx.request.requestId, copy, at) }
+        }
+    }
+
+    private fun eachConnection(block: (ConnectionListener) -> Unit) {
+        for (listener in connectionListeners.toList()) {
+            callbacks.postReliable { block(listener) }
+        }
+    }
+
+    private fun onCallbackNote(slow: Boolean, error: Boolean, depth: Int) {
+        count {
+            if (error) callbackErrors++
+            if (slow) callbackSlow++
+            if (depth > callbackQueueHighWatermark) callbackQueueHighWatermark = depth
+        }
+    }
+
+    private fun noteDecoderStats(frameCount: Int) {
+        val decoder = config.frameDecoder
+        if (decoder is LengthFieldDecoder) {
+            val dropped = decoder.takeDropped()
+            if (dropped > 0) count { framesDropped += dropped.toLong() }
+        }
+        if (decoder is ControlTokenDecoder) {
+            val mismatches = decoder.drainMismatches()
+            if (mismatches > 0) {
+                log(LogCategory.ACK, LogLevel.DEBUG, "ackMismatch $mismatches", null, null)
+            }
+        }
+        if (frameCount > 0) count { framesDecoded += frameCount.toLong() }
+    }
+
+    private fun stamp(frame: Frame): Frame = Frame(frame.bytes, clock.nanoTime(), frame.kind)
+
+    private fun writeTimeoutMs(bytes: Int): Int {
+        val baud = config.baudRate.coerceAtLeast(1)
+        val millis = bytes.toLong() * 12L * 1000L / baud + 2_000L
+        return millis.coerceIn(2_000L, 120_000L).toInt()
+    }
+
+    private inline fun count(block: StatsCollector.() -> Unit) {
+        if (!config.statsEnabled) return
+        collector.block()
+        publishStats()
+    }
+
+    private fun publishStats() {
+        if (!config.statsEnabled) return
+        statsSnapshot = collector.snapshot(sendQueue.size, inflight.size)
+    }
+
+    private fun log(category: LogCategory, level: LogLevel, message: String, bytes: ByteArray?, requestId: String?) {
+        if (!config.debug) return
+        val logger = config.logger ?: return
+        try {
+            logger.log(LogEvent(clock.nanoTime(), category, level, message, bytes, requestId))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private class DataRegistration(val filter: FrameFilter, val listener: DataListener)
+
+    private companion object {
+        const val MAX_EVENTS_PER_TURN = 64
+    }
+}

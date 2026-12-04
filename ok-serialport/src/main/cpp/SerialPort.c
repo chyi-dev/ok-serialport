@@ -22,6 +22,8 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <string.h>
+#include <errno.h>
+#include <poll.h>
 #include <jni.h>
 
 #include "SerialPort.h"
@@ -196,10 +198,18 @@ JNIEXPORT jobject JNICALL Java_com_ok_serialport_jni_SerialPort_open
         cfsetispeed(&cfg, speed);
         cfsetospeed(&cfg, speed);
 
+        /* Return from read/write via poll instead of blocking forever. */
+        cfg.c_cc[VMIN] = 0;
+        cfg.c_cc[VTIME] = 0;
+
         if (tcsetattr(fd, TCSANOW, &cfg)) {
             LOGE("tcsetattr() failed");
             close(fd);
             return NULL;
+        }
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0) {
+            fcntl(fd, F_SETFL, fl | O_NONBLOCK);
         }
     }
 
@@ -229,4 +239,68 @@ JNIEXPORT void JNICALL Java_com_ok_serialport_jni_SerialPort_close
 
     LOGD("close(fd = %d)", descriptor);
     close(descriptor);
+}
+
+static int fd_of(JNIEnv *env, jobject thiz) {
+    jclass serialClass = (*env)->GetObjectClass(env, thiz);
+    jclass fdClass = (*env)->FindClass(env, "java/io/FileDescriptor");
+    jfieldID fdField = (*env)->GetFieldID(env, serialClass, "fileDescriptor", "Ljava/io/FileDescriptor;");
+    jfieldID descriptorField = (*env)->GetFieldID(env, fdClass, "descriptor", "I");
+    jobject fdObj = (*env)->GetObjectField(env, thiz, fdField);
+    if (fdObj == NULL) return -1;
+    return (*env)->GetIntField(env, fdObj, descriptorField);
+}
+
+JNIEXPORT jint JNICALL Java_com_ok_serialport_jni_SerialPort_readPoll
+        (JNIEnv *env, jobject thiz, jbyteArray buf, jint timeoutMs) {
+    int fd = fd_of(env, thiz);
+    if (fd < 0) return -1;
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    int polled = poll(&pfd, 1, timeoutMs);
+    if (polled == 0) return 0;
+    if (polled < 0) return -2;
+    jsize len = (*env)->GetArrayLength(env, buf);
+    jbyte *bytes = (*env)->GetByteArrayElements(env, buf, NULL);
+    int n = read(fd, bytes, (size_t) len);
+    (*env)->ReleaseByteArrayElements(env, buf, bytes, 0);
+    if (n == 0) return -1;
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+        return -2;
+    }
+    return n;
+}
+
+JNIEXPORT jint JNICALL Java_com_ok_serialport_jni_SerialPort_writePoll
+        (JNIEnv *env, jobject thiz, jbyteArray buf, jint timeoutMs) {
+    int fd = fd_of(env, thiz);
+    if (fd < 0) return -1;
+    jsize len = (*env)->GetArrayLength(env, buf);
+    jbyte *bytes = (*env)->GetByteArrayElements(env, buf, NULL);
+    int offset = 0;
+    while (offset < len) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        int polled = poll(&pfd, 1, timeoutMs);
+        if (polled <= 0) {
+            (*env)->ReleaseByteArrayElements(env, buf, bytes, JNI_ABORT);
+            return -1;
+        }
+        int n = write(fd, bytes + offset, (size_t) (len - offset));
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            (*env)->ReleaseByteArrayElements(env, buf, bytes, JNI_ABORT);
+            return -1;
+        }
+        if (n == 0) {
+            (*env)->ReleaseByteArrayElements(env, buf, bytes, JNI_ABORT);
+            return -1;
+        }
+        offset += n;
+    }
+    (*env)->ReleaseByteArrayElements(env, buf, bytes, JNI_ABORT);
+    return offset;
 }

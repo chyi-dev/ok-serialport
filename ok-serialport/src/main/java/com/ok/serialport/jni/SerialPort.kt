@@ -1,6 +1,5 @@
 package com.ok.serialport.jni
 
-import com.ok.serialport.utils.SerialLogger
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileInputStream
@@ -26,8 +25,7 @@ open class SerialPort(
     private val stopBit: Int,
     // 校验位：0 表示无校验位，1 表示奇校验，2 表示偶校验
     private val parity: Int,
-    //日志
-    private val logger: SerialLogger
+    private val log: (String) -> Unit = {}
 ) {
 
     companion object {
@@ -143,9 +141,9 @@ open class SerialPort(
             fileOutputStream?.close()
             fileInputStream = null
             fileOutputStream = null
-            logger.log("${devicePath}-${baudRate}串口关闭成功")
+            log("${devicePath}-${baudRate}串口关闭成功")
         } catch (e: Exception) {
-            logger.log("${devicePath}-${baudRate}串口关闭异常：${e.message}")
+            log("${devicePath}-${baudRate}串口关闭异常：${e.message}")
             e.printStackTrace()
         }
     }
@@ -163,4 +161,8 @@ open class SerialPort(
     // 关闭串口
     private external fun close()
 
+    // JNI 按字节码方法名查找。internal 会被编成 readPoll$ok_serialport_debug，和 so 里的符号对不上。
+    external fun readPoll(buffer: ByteArray, timeoutMs: Int): Int
+
+    external fun writePoll(buffer: ByteArray, timeoutMs: Int): Int
 }

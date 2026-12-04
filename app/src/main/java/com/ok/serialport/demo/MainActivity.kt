@@ -17,16 +17,17 @@ import com.blankj.utilcode.util.TimeUtils
 import com.chad.library.adapter4.BaseQuickAdapter
 import com.chad.library.adapter4.viewholder.QuickViewHolder
 import com.elvishew.xlog.XLog
-import com.ok.serialport.OkSerialPort
-import com.ok.serialport.data.AckNakConfig
-import com.ok.serialport.data.Request
-import com.ok.serialport.data.Response
-import com.ok.serialport.data.ResponseRule
+import com.ok.serialport.SerialClient
+import com.ok.serialport.SerialRequest
+import com.ok.serialport.config.AckNakConfig
+import com.ok.serialport.connection.ConnectionListener
 import com.ok.serialport.demo.databinding.ActivityMainBinding
+import com.ok.serialport.error.SerialException
+import com.ok.serialport.frame.ControlTokenDecoder
+import com.ok.serialport.frame.RawChunkDecoder
 import com.ok.serialport.jni.SerialPortFinder
-import com.ok.serialport.listener.OnConnectListener
-import com.ok.serialport.listener.OnDataListener
-import com.ok.serialport.listener.OnResponseListener
+import com.ok.serialport.listener.ResponseListener
+import com.ok.serialport.listener.TrafficListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -49,7 +50,7 @@ class MainActivity : AppCompatActivity() {
     }
     private var devicePath: String? = "/dev/ttyS7"
     private var baudRate: Int? = 9600
-    private var serialClient: OkSerialPort? = null
+    private var serialClient: SerialClient? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,8 +75,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnSend.setOnClickListener {
             val byteArr = getData()
             if (byteArr != null) {
-                val request = Request(byteArr)
-                serialClient?.request(request)
+                serialClient?.send(SerialRequest.Builder(byteArr).expectedResponses(0).build())
             }
         }
 
@@ -97,9 +97,9 @@ class MainActivity : AppCompatActivity() {
                     while (isActive) {
                         delay(50)
                         withContext(Dispatchers.Main) {
-                            val request = Request(byteArr)
-//                                .blocking()
-                            serialClient?.request(request)
+                            serialClient?.send(
+                                SerialRequest.Builder(byteArr).expectedResponses(0).build()
+                            )
                         }
                     }
                 }
@@ -114,220 +114,112 @@ class MainActivity : AppCompatActivity() {
         binding.btnTimeout.setOnClickListener {
             val byteArr = getData()
             if (byteArr != null) {
-                val request = Request(byteArr)
-                    .addResponseRule(object : ResponseRule {
-                        override fun match(request: Request?, receive: ByteArray): Boolean {
-                            return receive.size >= 9 && receive[3] == 0x1E.toByte()
-                        }
-                    })
-                    .onResponseListener(object : OnResponseListener {
-                        override fun onResponse(response: Response) {
-                        }
-
-                        override fun onFailure(request: Request?, e: Exception) {
-                            addLog("响应", "失败：${e.message}")
-                            Toast.makeText(
-                                this@MainActivity,
-                                "失败：${e.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    })
-                serialClient?.request(request)
+                serialClient?.send(waitingRequest(byteArr).build())
             }
         }
 
         binding.btnTimeoutRetry.setOnClickListener {
             val byteArr = getData()
             if (byteArr != null) {
-                val request = Request(byteArr)
-                    .timeoutRetry(3)
-                    .addResponseRule(object : ResponseRule {
-                        override fun match(request: Request?, receive: ByteArray): Boolean {
-                            return receive.size >= 9 && receive[3] == 0x1E.toByte()
-                        }
-                    })
-                    .onResponseListener(object : OnResponseListener {
-                        override fun onResponse(response: Response) {
-                        }
-
-                        override fun onFailure(request: Request?, e: Exception) {
-                            addLog("响应", "失败：${e.message}")
-                            Toast.makeText(
-                                this@MainActivity,
-                                "失败：${e.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    })
-                serialClient?.request(request)
+                serialClient?.send(waitingRequest(byteArr).retry(3).build())
             }
         }
 
         binding.btnResponseCount.setOnClickListener {
             val byteArr = getData()
             if (byteArr != null) {
-                val request = Request(byteArr)
-                    .responseCount(3)
-                    .addResponseRule(object : ResponseRule {
-                        override fun match(request: Request?, receive: ByteArray): Boolean {
-                            return receive.size >= 9 && receive[3] == 0x1E.toByte()
-                        }
-                    })
-                    .onResponseListener(object : OnResponseListener {
-                        override fun onResponse(response: Response) {
-                            Log.i("Ok-Serial", "response onResponse:${response.toHex()}")
-                        }
+                serialClient?.send(
+                    waitingRequest(byteArr)
+                        .expectedResponses(2)
+                        .listener(object : ResponseListener {
+                            override fun onResponse(response: com.ok.serialport.SerialResponse) {
+                                Log.i("Ok-Serial", "response onResponse:${ByteUtils.byteArrToHexStr(response.data)}")
+                            }
 
-                        override fun onFailure(request: Request?, e: Exception) {
-                            Log.i("Ok-Serial", "response onFailure:${e.message}")
-                            addLog("响应", "失败：${e.message}")
-                        }
-                    })
-                serialClient?.request(request)
+                            override fun onFailure(requestId: String, error: SerialException) {
+                                Log.i("Ok-Serial", "response onFailure:${error.message}")
+                                ui { addLog("响应", "失败：${error.message}") }
+                            }
+                        })
+                        .build()
+                )
             }
         }
 
         binding.btnBlocking.setOnClickListener {
             val byteArr = getData()
             if (byteArr != null) {
-                val request = Request(byteArr)
-                    .blocking()
-                    .timeout(1500)
-                    .timeoutRetry(2)
-                    .addResponseRule(object : ResponseRule {
-                        override fun match(request: Request?, receive: ByteArray): Boolean {
-                            return receive.size >= 9 && receive[3] == 0x1E.toByte()
-                        }
-                    })
-                    .onResponseListener(object : OnResponseListener {
-                        override fun onResponse(response: Response) {
-                            addLog("发送", ByteUtils.byteArrToHexStr(response.data))
-                            Log.i("Ok-Serial", "Blocking onResponse:${response.toHex()}")
-                        }
+                serialClient?.send(
+                    waitingRequest(byteArr)
+                        .exclusive()
+                        .timeoutMs(1500)
+                        .retry(2)
+                        .listener(object : ResponseListener {
+                            override fun onResponse(response: com.ok.serialport.SerialResponse) {
+                                ui { addLog("发送", ByteUtils.byteArrToHexStr(response.data)) }
+                                Log.i("Ok-Serial", "Blocking onResponse:${ByteUtils.byteArrToHexStr(response.data)}")
+                            }
 
-                        override fun onFailure(request: Request?, e: Exception) {
-                            Log.i("Ok-Serial", "Blocking onFailure:${e.message}")
-                            addLog("响应", "失败：${e.message}")
-                        }
-                    })
-                serialClient?.request(request)
+                            override fun onFailure(requestId: String, error: SerialException) {
+                                Log.i("Ok-Serial", "Blocking onFailure:${error.message}")
+                                ui { addLog("响应", "失败：${error.message}") }
+                            }
+                        })
+                        .build()
+                )
             }
         }
 
-        // ACK/NAK示例 - 带数据等待
         binding.btnAckNakWithData?.setOnClickListener {
             val byteArr = getData()
             if (byteArr != null) {
-                // 配置ACK/NAK，假设：ACK=0x06，NAK=0x15，等待数据响应
-                val request = Request(byteArr)
-                    .tag("ACK-NAK-WithData")
-                    .ackNakConfig(
-                        AckNakConfig.Builder()
-                            .ackRule { data -> data.isNotEmpty() && data[0] == 0x06.toByte() }
-                            .nakRule { data -> data.isNotEmpty() && data[0] == 0x15.toByte() }
-                            .waitData(true)              // 收到ACK后继续等待数据
-                            .ackTimeout(1000L)           // ACK超时1秒
-                            .ackRetryCount(3)            // ACK失败重试3次
-                            .dataTimeout(3000L)          // 数据超时3秒
-                            .build()
-                    )
-                    .addResponseRule(object : ResponseRule {
-                        override fun match(request: Request?, receive: ByteArray): Boolean {
-                            // 数据响应规则（排除ACK/NAK）
-                            return receive.size >= 5 && receive[0] != 0x06.toByte() && receive[0] != 0x15.toByte()
+                serialClient?.send(
+                    SerialRequest.Builder(byteArr)
+                        .tag("ACK-NAK-WithData")
+                        .ackNak(ackConfig(waitForData = true, retries = 3))
+                        .idleTimeoutMs(3000)
+                        .matchRule { _, frame ->
+                            frame.size >= 5 && frame[0] != 0x06.toByte() && frame[0] != 0x15.toByte()
                         }
-                    })
-                    .onResponseListener(object : OnResponseListener {
-                        override fun onAckReceived(request: Request) {
-                            Log.i("Ok-Serial", "ACK-NAK: 收到ACK确认")
-                            addLog("ACK/NAK", "收到ACK确认，继续等待数据...")
-                        }
-
-                        override fun onNakReceived(request: Request) {
-                            Log.i("Ok-Serial", "ACK-NAK: 收到NAK，将自动重试")
-                            addLog("ACK/NAK", "收到NAK，触发ACK重试")
-                        }
-
-                        override fun onDataReceived(response: Response) {
-                            Log.i("Ok-Serial", "ACK-NAK: 收到数据: ${response.toHex()}")
-                            addLog("ACK/NAK数据", response.toHex())
-                        }
-
-                        override fun onResponse(response: Response) {
-                            // 在非ACK/NAK模式下会调用，这里不会调用（因为有onDataReceived）
-                        }
-
-                        override fun onFailure(request: Request?, e: Exception) {
-                            Log.i("Ok-Serial", "ACK-NAK: 失败: ${e.message}")
-                            addLog("ACK/NAK", "失败: ${e.message}")
-                            Toast.makeText(this@MainActivity, "ACK/NAK失败: ${e.message}", Toast.LENGTH_LONG).show()
-                        }
-                    })
-                serialClient?.request(request)
+                        .listener(ackListener("ACK/NAK"))
+                        .build()
+                )
             }
         }
 
-        // ACK/NAK示例 - 不等待数据（收到ACK即完成）
         binding.btnAckNakNoData?.setOnClickListener {
             val byteArr = getData()
             if (byteArr != null) {
-                // 配置ACK/NAK，假设：ACK=0x06，NAK=0x15，不等待数据
-                val request = Request(byteArr)
-                    .tag("ACK-NAK-NoData")
-                    .ackNakConfig(
-                        AckNakConfig.Builder()
-                            .ackRule { data -> data.isNotEmpty() && data[0] == 0x06.toByte() }
-                            .nakRule { data -> data.isNotEmpty() && data[0] == 0x15.toByte() }
-                            .waitData(false)             // 收到ACK即完成，不等待数据
-                            .ackTimeout(1000L)           // ACK超时1秒
-                            .ackRetryCount(2)            // ACK失败重试2次
-                            .build()
-                    )
-                    .onResponseListener(object : OnResponseListener {
-                        override fun onAckReceived(request: Request) {
-                            Log.i("Ok-Serial", "ACK-NAK-NoData: 收到ACK确认，流程完成")
-                            addLog("ACK/NAK", "收到ACK确认（不等待数据），流程完成")
-                        }
-
-                        override fun onNakReceived(request: Request) {
-                            Log.i("Ok-Serial", "ACK-NAK-NoData: 收到NAK，将自动重试")
-                            addLog("ACK/NAK", "收到NAK，触发重试")
-                        }
-
-                        override fun onResponse(response: Response) {
-                            // waitData=false时，onAckReceived已经处理完成，这里不会调用
-                        }
-
-                        override fun onFailure(request: Request?, e: Exception) {
-                            Log.i("Ok-Serial", "ACK-NAK-NoData: 失败: ${e.message}")
-                            addLog("ACK/NAK", "失败: ${e.message}")
-                            Toast.makeText(this@MainActivity, "ACK/NAK失败: ${e.message}", Toast.LENGTH_LONG).show()
-                        }
-                    })
-                serialClient?.request(request)
+                serialClient?.send(
+                    SerialRequest.Builder(byteArr)
+                        .tag("ACK-NAK-NoData")
+                        .ackNak(ackConfig(waitForData = false, retries = 2))
+                        .matchRule { _, _ -> false }
+                        .listener(ackListener("ACK/NAK"))
+                        .build()
+                )
             }
         }
 
         binding.etCommand.setText("AA 55 02 1E 1F")
 
         binding.btnPerformanceStats.setOnClickListener {
-            val stats = serialClient?.getPerformanceStats()
+            val stats = serialClient?.stats()
             stats?.let {
                 binding.tvPerformanceStats.text =
-                    "发送请求数:${it.totalSentRequests} " +
+                    "发送请求数:${it.requestsSent} " +
                             "成功数:${it.successCount} " +
                             "失败数:${it.failureCount} " +
                             "超时数:${it.timeoutCount} " +
-                            "平均响应时间:${it.averageResponseTime} " +
-                            "总发送字节数:${it.totalSentBytes} " +
-                            "总接收字节数:${it.totalReceivedBytes} " +
-                            "最大响应时间:${it.maxResponseTime} " +
-                            "最小响应时间:${it.minResponseTime} " +
+                            "平均响应时间:${it.avgResponseMs} " +
+                            "总发送字节数:${it.bytesSent} " +
+                            "总接收字节数:${it.bytesReceived} " +
+                            "最大响应时间:${it.maxResponseMs} " +
+                            "最小响应时间:${it.minResponseMs} " +
                             "当前待发送队列大小:${it.currentQueueSize} " +
-                            "当前运行中请求数:${it.currentRunningRequests} " +
-                            "统计开始时间:${TimeUtils.millis2String(it.startTime)} " +
-                            "最后更新时间:${TimeUtils.millis2String(it.lastUpdateTime)} "
+                            "当前运行中请求数:${it.currentInflight} " +
+                            "统计开始时间:${TimeUtils.millis2String(it.startedAtMillis)} " +
+                            "最后更新时间:${TimeUtils.millis2String(it.snapshotAtMillis)} "
 
                 XLog.i(binding.tvPerformanceStats.text.toString())
             }
@@ -335,7 +227,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getData(): ByteArray? {
-        val isConnect = serialClient?.isConnect() ?: false
+        val isConnect = serialClient?.isConnected ?: false
         if (!isConnect) {
             Toast.makeText(this, "请开启串口", Toast.LENGTH_LONG).show()
             return null
@@ -354,58 +246,102 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSerialPort() {
-        if (serialClient?.isConnect() == true) {
-            serialClient?.disconnect()
+        if (serialClient?.isConnected == true) {
+            serialClient?.close()
             serialClient = null
             binding.tvOpenState.text = "开启"
             binding.viewOpenState.setBackgroundColor(Color.RED)
             return
         }
-        // 未连接时也可能有重连任务在跑，先停掉旧实例再重建
-        serialClient?.disconnect()
-        serialClient = OkSerialPort.Builder()
-            .devicePath(devicePath!!)
-            .baudRate(baudRate!!)
-            .sendInterval(10)
-            .enablePerformanceStats(true)
-//            .addRequestInterceptor(RequestInterceptor())
-//            .addResponseInterceptor(ResponseInterceptor())
-//            .addResponseRule(object : ResponseRule {
-//                override fun match(request: Request?, receive: ByteArray): Boolean {
-//                    request?.let {
-//                        return receive.size >= 6 && it.data[3] == receive[3]
-//                    } ?: run {
-//                        return false
-//                    }
-//                }
-//            })
+        serialClient?.close()
+        serialClient = SerialClient.builder()
+            .device(devicePath!!, baudRate!!)
+            .frameDecoder(ControlTokenDecoder(RawChunkDecoder()))
+            .sendIntervalMs(10)
+            .stats(true)
             .build()
-        serialClient?.addConnectListener(object : OnConnectListener {
-            override fun onConnect(devicePath: String) {
-                binding.tvOpenState.text = "关闭"
-                binding.viewOpenState.setBackgroundColor(Color.GREEN)
+        serialClient?.addConnectionListener(object : ConnectionListener {
+            override fun onConnected(devicePath: String) {
+                ui {
+                    binding.tvOpenState.text = "关闭"
+                    binding.viewOpenState.setBackgroundColor(Color.GREEN)
+                }
                 Log.i("Ok-Serial", "${devicePath}连接成功")
             }
 
-            override fun onDisconnect(devicePath: String, errorMag: Throwable?) {
-                binding.tvOpenState.text = "开启"
-                binding.viewOpenState.setBackgroundColor(Color.RED)
-                Log.i("Ok-Serial", "${devicePath}连接失败：${errorMag}")
+            override fun onDisconnected(reason: String, error: Throwable?) {
+                ui {
+                    binding.tvOpenState.text = "开启"
+                    binding.viewOpenState.setBackgroundColor(Color.RED)
+                }
+                Log.i("Ok-Serial", "${devicePath}连接失败：$reason $error")
             }
         })
-
-        serialClient?.addDataListener(object : OnDataListener {
-            override fun onRequest(data: ByteArray) {
-                XLog.i("onRequest:${ByteUtils.byteArrToHexStr(data)}")
-                addLog("发送", ByteUtils.byteArrToHexStr(data))
+        serialClient?.addTrafficListener(object : TrafficListener {
+            override fun onSend(requestId: String?, data: ByteArray, timestampNanos: Long) {
+                val text = ByteUtils.byteArrToHexStr(data)
+                XLog.i("onSend:$text")
+                ui { addLog("发送", text) }
             }
 
-            override fun onResponse(data: ByteArray) {
-                XLog.i("onResponse:${ByteUtils.byteArrToHexStr(data)}")
-                addLog("响应", ByteUtils.byteArrToHexStr(data))
+            override fun onReceive(data: ByteArray, timestampNanos: Long) {
+                val text = ByteUtils.byteArrToHexStr(data)
+                XLog.i("onReceive:$text")
+                ui { addLog("响应", text) }
             }
         })
         serialClient?.connect()
+    }
+
+    override fun onDestroy() {
+        serialClient?.close()
+        serialClient = null
+        super.onDestroy()
+    }
+
+    private fun waitingRequest(payload: ByteArray): SerialRequest.Builder {
+        return SerialRequest.Builder(payload)
+            .matchRule { _, frame -> frame.size >= 9 && frame[3] == 0x1E.toByte() }
+            .listener(object : ResponseListener {
+                override fun onFailure(requestId: String, error: SerialException) {
+                    ui {
+                        addLog("响应", "失败：${error.message}")
+                        Toast.makeText(this@MainActivity, "失败：${error.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            })
+    }
+
+    private fun ackConfig(waitForData: Boolean, retries: Int): AckNakConfig {
+        return AckNakConfig(
+            ackTokens = listOf(byteArrayOf(0x06)),
+            nakTokens = listOf(byteArrayOf(0x15)),
+            ackTimeoutMs = 1000,
+            ackRetryCount = retries,
+            waitDataAfterAck = waitForData
+        )
+    }
+
+    private fun ackListener(label: String): ResponseListener {
+        return object : ResponseListener {
+            override fun onResponse(response: com.ok.serialport.SerialResponse) {
+                val text = ByteUtils.byteArrToHexStr(response.data)
+                Log.i("Ok-Serial", "$label: ${text}")
+                ui { addLog(label, text) }
+            }
+
+            override fun onFailure(requestId: String, error: SerialException) {
+                Log.i("Ok-Serial", "$label: 失败: ${error.message}")
+                ui {
+                    addLog(label, "失败: ${error.message}")
+                    Toast.makeText(this@MainActivity, "$label 失败: ${error.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun ui(block: () -> Unit) {
+        runOnUiThread(block)
     }
 
     fun addLog(name: String, data: String) {
