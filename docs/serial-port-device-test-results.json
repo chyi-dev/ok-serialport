@@ -1,0 +1,70 @@
+{
+  "at": "2026-12-04T07:59:59.266Z",
+  "results": [
+    {
+      "id": "discover",
+      "status": "pass",
+      "detail": "MCP COM8 open; tools=list/send/read; silence=no send; count via read_logs"
+    },
+    {
+      "id": "connect",
+      "status": "pass",
+      "detail": "UI关闭=true fd 0->1"
+    },
+    {
+      "id": "close",
+      "status": "pass",
+      "detail": "UI=开启 and ttyS4 fd=0"
+    },
+    {
+      "id": "fire-forget",
+      "status": "pass",
+      "detail": "peerRxAfter=1"
+    },
+    {
+      "id": "one-response",
+      "status": "pass",
+      "detail": "success 1->2"
+    },
+    {
+      "id": "two-responses",
+      "status": "pass",
+      "detail": "success 199->200 onResponse=0"
+    },
+    {
+      "id": "silence-timeout",
+      "status": "pass",
+      "detail": "timeout 3->4 peerWrites=1"
+    },
+    {
+      "id": "timeout-retry",
+      "status": "pass",
+      "detail": "peerWrites=4 requestsDelta=4 timeout 4->5"
+    },
+    {
+      "id": "ack-with-data",
+      "status": "pass",
+      "detail": "success 2->3"
+    },
+    {
+      "id": "ack-only",
+      "status": "pass",
+      "detail": "success 3->4"
+    },
+    {
+      "id": "nak-retry",
+      "status": "pass",
+      "detail": "success 200->201 hostWrites=3"
+    },
+    {
+      "id": "loop-10s",
+      "status": "pass",
+      "detail": "peerRx=166; stopped growth=0"
+    },
+    {
+      "id": "exclusive",
+      "status": "block",
+      "detail": "need peer proof second write waits; not asserted this round"
+    }
+  ]
+}

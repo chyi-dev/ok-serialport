@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "device_debug_tools": {
+      "url": "http://127.0.0.1:39217/mcp"
+    }
+  }
+}
