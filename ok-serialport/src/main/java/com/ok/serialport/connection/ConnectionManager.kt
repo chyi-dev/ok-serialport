@@ -4,7 +4,6 @@ import com.ok.serialport.config.SerialConfig
 import com.ok.serialport.engine.EngineCommand
 import com.ok.serialport.transport.Transport
 import java.util.concurrent.BlockingQueue
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,7 +26,7 @@ internal class ConnectionManager(
                             transport.close()
                         } catch (_: Throwable) {
                         }
-                        job.done.complete(Unit)
+                        job.onClosed?.invoke()
                     }
                 }
             }
@@ -38,8 +37,8 @@ internal class ConnectionManager(
         jobs.offer(Job.Open(generation, config))
     }
 
-    fun requestClose(done: CompletableFuture<Unit>) {
-        jobs.offer(Job.Close(done))
+    fun requestClose(onClosed: (() -> Unit)?) {
+        jobs.offer(Job.Close(onClosed))
     }
 
     fun stop() {
@@ -57,6 +56,6 @@ internal class ConnectionManager(
 
     private sealed interface Job {
         class Open(val generation: Long, val config: SerialConfig) : Job
-        class Close(val done: CompletableFuture<Unit>) : Job
+        class Close(val onClosed: (() -> Unit)?) : Job
     }
 }

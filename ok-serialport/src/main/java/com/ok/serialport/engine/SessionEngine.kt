@@ -42,7 +42,7 @@ import com.ok.serialport.stats.SerialStats
 import com.ok.serialport.stats.StatsCollector
 import com.ok.serialport.transport.Transport
 import java.io.IOException
-import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -73,7 +73,7 @@ internal class SessionEngine(
     private val trafficListeners = ArrayList<TrafficListener>()
     private val dataListeners = ArrayList<DataRegistration>()
     private val unmatchedListeners = ArrayList<UnmatchedFrameListener>()
-    private val connectWaiters = ArrayList<CompletableFuture<Boolean>>()
+    private val connectWaiters = ArrayList<OneShot<Boolean>>()
 
     @Volatile var stateSnapshot: ConnectionState = ConnectionState.IDLE
         private set
@@ -92,7 +92,7 @@ internal class SessionEngine(
     private var nextSendAt = 0L
     private var consecutiveIoErrors = 0
     private var bulkFail = false
-    private var pendingAdvance: CompletableFuture<Unit>? = null
+    private var pendingAdvance: OneShot<Unit>? = null
     private lateinit var readerThread: Thread
     private lateinit var writerThread: Thread
 
@@ -166,7 +166,7 @@ internal class SessionEngine(
     private fun dispatch(command: EngineCommand) {
         when (command) {
             is EngineCommand.Send -> onSend(command.ctx)
-            is EngineCommand.Cancel -> onCancel(command.requestId, command.future)
+            is EngineCommand.Cancel -> onCancel(command.requestId, command.done)
             is EngineCommand.Connect -> onConnect(command.waiter)
             EngineCommand.Disconnect -> onDisconnect()
             is EngineCommand.Close -> onClose(command.done)
@@ -197,14 +197,14 @@ internal class SessionEngine(
         }
     }
 
-    private fun onConnect(waiter: CompletableFuture<Boolean>?) {
+    private fun onConnect(waiter: OneShot<Boolean>?) {
         if (permanentlyClosed) {
-            waiter?.completeExceptionally(ClosedException())
+            waiter?.fail(ClosedException())
             return
         }
         when (stateSnapshot) {
             ConnectionState.CONNECTING, ConnectionState.RECONNECT_WAIT -> track(waiter)
-            ConnectionState.CONNECTED -> waiter?.complete(true)
+            ConnectionState.CONNECTED -> waiter?.succeed(true)
             ConnectionState.IDLE, ConnectionState.FAILED, ConnectionState.LOST, ConnectionState.CLOSED -> {
                 reconnectAttempts = 0
                 startOpen(waiter)
@@ -212,7 +212,7 @@ internal class SessionEngine(
         }
     }
 
-    private fun startOpen(waiter: CompletableFuture<Boolean>?) {
+    private fun startOpen(waiter: OneShot<Boolean>?) {
         track(waiter)
         stateSnapshot = ConnectionState.CONNECTING
         connectionGeneration++
@@ -276,12 +276,12 @@ internal class SessionEngine(
         stateSnapshot = ConnectionState.CLOSED
         eachConnection { it.onDisconnected("manual", null) }
         completeWaiters(false)
-        connectionManager.requestClose(CompletableFuture())
+        connectionManager.requestClose(null)
     }
 
-    private fun onClose(done: CompletableFuture<Unit>) {
+    private fun onClose(done: OneShot<Unit>) {
         if (closeStarted) {
-            done.complete(Unit)
+            done.succeed(Unit)
             return
         }
         closeStarted = true
@@ -293,7 +293,7 @@ internal class SessionEngine(
         val waiters = connectWaiters.toList()
         connectWaiters.clear()
         for (waiter in waiters) {
-            if (!waiter.isDone) waiter.completeExceptionally(ClosedException())
+            if (!waiter.isDone) waiter.fail(ClosedException())
         }
         val reader = readerThread
         val writerThread = this.writerThread
@@ -303,21 +303,21 @@ internal class SessionEngine(
                 writerThread.join(2_000)
             } catch (_: InterruptedException) {
             }
-            val closed = CompletableFuture<Unit>()
-            connectionManager.requestClose(closed)
+            val closed = CountDownLatch(1)
+            connectionManager.requestClose { closed.countDown() }
             try {
-                closed.get(2_000, TimeUnit.MILLISECONDS)
-            } catch (_: Throwable) {
+                closed.await(2_000, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
             }
             commands.offer(EngineCommand.CloseFinalize(done))
         }, "SerialClose").apply { isDaemon = true }.start()
     }
 
-    private fun onCloseFinalize(done: CompletableFuture<Unit>) {
+    private fun onCloseFinalize(done: OneShot<Unit>) {
         callbacks.drain(15_000)
         connectionManager.stop()
         running = false
-        done.complete(Unit)
+        done.succeed(Unit)
     }
 
     private fun onConnectionLost(reason: String, error: Throwable?) {
@@ -326,7 +326,7 @@ internal class SessionEngine(
         count { connectionLostCount++ }
         stateSnapshot = ConnectionState.LOST
         eachConnection { it.onDisconnected(reason, error) }
-        connectionManager.requestClose(CompletableFuture())
+        connectionManager.requestClose(null)
         scheduleReconnect(error)
     }
 
@@ -366,17 +366,17 @@ internal class SessionEngine(
         pumpSend()
     }
 
-    private fun onCancel(requestId: String, future: CompletableFuture<Boolean>) {
+    private fun onCancel(requestId: String, done: OneShot<Boolean>?) {
         if (permanentlyClosed) {
-            future.completeExceptionally(ClosedException(requestId))
+            done?.fail(ClosedException(requestId))
             return
         }
         val ctx = inflight.get(requestId) ?: sendQueue.find(requestId)
         if (ctx == null || ctx.state.terminal) {
-            future.complete(false)
+            done?.succeed(false)
             return
         }
-        future.complete(true)
+        done?.succeed(true)
         finish(ctx, RequestState.CANCELLED, null)
     }
 
@@ -757,7 +757,7 @@ internal class SessionEngine(
         }
         val advance = pendingAdvance
         pendingAdvance = null
-        advance?.complete(Unit)
+        advance?.succeed(Unit)
     }
 
     private fun finish(ctx: RequestContext, outcome: RequestState, error: SerialException?) {
@@ -776,13 +776,13 @@ internal class SessionEngine(
         when (outcome) {
             RequestState.COMPLETED -> {
                 count { successCount++ }
-                if (!ctx.future.isDone) ctx.future.complete(ctx.responses.toList())
+                if (!ctx.done.isDone) ctx.done.succeed(ctx.responses.toList())
                 postRequest(ctx) { it.onComplete(ctx.request.requestId) }
             }
             RequestState.CANCELLED -> {
                 val failure = CancelledException(ctx.request.requestId)
                 count { cancelledCount++ }
-                if (!ctx.future.isDone) ctx.future.completeExceptionally(failure)
+                if (!ctx.done.isDone) ctx.done.fail(failure)
                 postRequest(ctx) { it.onFailure(ctx.request.requestId, failure) }
             }
             RequestState.FAILED -> {
@@ -791,7 +791,7 @@ internal class SessionEngine(
                     failureCount++
                     if (failure is RequestTimeoutException) timeoutCount++
                 }
-                if (!ctx.future.isDone) ctx.future.completeExceptionally(failure)
+                if (!ctx.done.isDone) ctx.done.fail(failure)
                 postRequest(ctx) { it.onFailure(ctx.request.requestId, failure) }
             }
             else -> Unit
@@ -803,7 +803,7 @@ internal class SessionEngine(
     private fun failImmediate(ctx: RequestContext, error: SerialException) {
         ctx.state = RequestState.FAILED
         count { failureCount++ }
-        if (!ctx.future.isDone) ctx.future.completeExceptionally(error)
+        if (!ctx.done.isDone) ctx.done.fail(error)
         postRequest(ctx) { it.onFailure(ctx.request.requestId, error) }
     }
 
@@ -929,7 +929,7 @@ internal class SessionEngine(
         ctx.deadlines.clear()
     }
 
-    private fun track(waiter: CompletableFuture<Boolean>?) {
+    private fun track(waiter: OneShot<Boolean>?) {
         if (waiter != null && !waiter.isDone) connectWaiters.add(waiter)
     }
 
@@ -937,7 +937,7 @@ internal class SessionEngine(
         val waiters = connectWaiters.toList()
         connectWaiters.clear()
         for (waiter in waiters) {
-            if (!waiter.isDone) waiter.complete(connected)
+            if (!waiter.isDone) waiter.succeed(connected)
         }
     }
 

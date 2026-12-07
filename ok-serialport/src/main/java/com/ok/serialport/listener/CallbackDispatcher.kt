@@ -1,6 +1,6 @@
 package com.ok.serialport.listener
 
-import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -44,10 +44,10 @@ internal class CallbackDispatcher(
     }
 
     fun drain(timeoutMs: Long) {
-        val done = CompletableFuture<Unit>()
-        postReliable { done.complete(Unit) }
+        val done = CountDownLatch(1)
+        postReliable { done.countDown() }
         try {
-            done.get(timeoutMs, TimeUnit.MILLISECONDS)
+            done.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: Throwable) {
         }
     }

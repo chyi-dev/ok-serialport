@@ -11,6 +11,7 @@ import com.ok.serialport.connection.ConnectionListener
 import com.ok.serialport.connection.ConnectionState
 import com.ok.serialport.engine.EngineCommand
 import com.ok.serialport.engine.NanoClock
+import com.ok.serialport.engine.OneShot
 import com.ok.serialport.engine.RequestContext
 import com.ok.serialport.engine.SessionEngine
 import com.ok.serialport.engine.SystemNanoClock
@@ -34,8 +35,6 @@ import com.ok.serialport.stats.SerialStats
 import com.ok.serialport.transport.JniTransport
 import com.ok.serialport.transport.Transport
 import kotlinx.coroutines.suspendCancellableCoroutine
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -68,10 +67,10 @@ class SerialClient private constructor(
     fun connectBlocking(timeoutMs: Long = 3000): Boolean {
         engine.ensureCallable()
         ensureOpen()
-        val waiter = CompletableFuture<Boolean>()
+        val waiter = OneShot<Boolean>()
         engine.put(EngineCommand.Connect(waiter))
         return try {
-            waiter.get(timeoutMs, TimeUnit.MILLISECONDS)
+            waiter.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             false
         }
@@ -85,10 +84,10 @@ class SerialClient private constructor(
     override fun close() {
         engine.ensureCallable()
         if (!engine.markClosed()) return
-        val done = CompletableFuture<Unit>()
+        val done = OneShot<Unit>()
         engine.put(EngineCommand.Close(done))
         try {
-            done.get(20, TimeUnit.SECONDS)
+            done.await(20, TimeUnit.SECONDS)
         } catch (_: TimeoutException) {
             // shortcut: close waits up to 20s for callbacks, then returns
         }
@@ -113,12 +112,11 @@ class SerialClient private constructor(
         validate(request)
         val ctx = submit(request)
         try {
-            val responses = ctx.future.get(request.timeoutMs + 1_000, TimeUnit.MILLISECONDS)
-            return responses.first()
+            return ctx.done.await(request.timeoutMs + 1_000, TimeUnit.MILLISECONDS).first()
         } catch (_: TimeoutException) {
             throw RequestTimeoutException(TimeoutPhase.RESPONSE, request.requestId, "caller gave up waiting")
-        } catch (error: ExecutionException) {
-            throw unwrap(error, request.requestId)
+        } catch (error: SerialException) {
+            throw error
         }
     }
 
@@ -139,15 +137,32 @@ class SerialClient private constructor(
         return awaitResponses(request)
     }
 
-    fun cancel(requestId: String): CompletableFuture<Boolean> {
+    fun cancel(requestId: String, onResult: ((Result<Boolean>) -> Unit)? = null) {
         if (engine.isPermanentlyClosed()) {
-            val future = CompletableFuture<Boolean>()
-            future.completeExceptionally(ClosedException(requestId))
-            return future
+            onResult?.invoke(Result.failure(ClosedException(requestId)))
+            return
         }
-        val future = CompletableFuture<Boolean>()
-        engine.offer(EngineCommand.Cancel(requestId, future))
-        return future
+        val done = onResult?.let { callback ->
+            OneShot<Boolean>().also { shot ->
+                shot.listen { value, error ->
+                    if (error != null) callback(Result.failure(error))
+                    else callback(Result.success(value == true))
+                }
+            }
+        }
+        engine.offer(EngineCommand.Cancel(requestId, done))
+    }
+
+    suspend fun cancelSuspend(requestId: String): Boolean {
+        return suspendCancellableCoroutine { continuation ->
+            cancel(requestId) { result ->
+                if (!continuation.isActive) return@cancel
+                result.fold(
+                    onSuccess = { continuation.resume(it) },
+                    onFailure = { continuation.resumeWithException(it) }
+                )
+            }
+        }
     }
 
     fun addConnectionListener(listener: ConnectionListener): ListenerHandle {
@@ -181,17 +196,17 @@ class SerialClient private constructor(
         engine.offer(EngineCommand.ResetStats)
     }
 
-    internal fun advanceClock(toNanos: Long): CompletableFuture<Unit> {
-        val done = CompletableFuture<Unit>()
+    internal fun advanceClock(toNanos: Long) {
+        val done = OneShot<Unit>()
         engine.offer(EngineCommand.AdvanceClock(toNanos, done))
-        return done
+        done.await(2, TimeUnit.SECONDS)
     }
 
     private fun submit(request: SerialRequest): RequestContext {
         val ctx = RequestContext(request)
         if (!engine.offer(EngineCommand.Send(ctx))) {
             val error = com.ok.serialport.error.QueueFullException(request.requestId, "command queue full")
-            ctx.future.completeExceptionally(error)
+            ctx.done.fail(error)
             request.listener?.let { listener ->
                 callbackExecutor.execute { listener.onFailure(request.requestId, error) }
             }
@@ -202,12 +217,19 @@ class SerialClient private constructor(
     private suspend fun awaitResponses(request: SerialRequest): List<SerialResponse> {
         ensureOpen()
         validate(request)
-        val ctx = submit(request)
+        val ctx = RequestContext(request)
         return suspendCancellableCoroutine { continuation ->
-            ctx.future.whenComplete { value, error ->
-                if (!continuation.isActive) return@whenComplete
+            ctx.done.listen { value, error ->
+                if (!continuation.isActive) return@listen
                 if (error != null) continuation.resumeWithException(unwrap(error, request.requestId))
-                else continuation.resume(value)
+                else continuation.resume(value!!)
+            }
+            if (!engine.offer(EngineCommand.Send(ctx))) {
+                val error = com.ok.serialport.error.QueueFullException(request.requestId, "command queue full")
+                ctx.done.fail(error)
+                request.listener?.let { listener ->
+                    callbackExecutor.execute { listener.onFailure(request.requestId, error) }
+                }
             }
             continuation.invokeOnCancellation { cancel(request.requestId) }
         }
@@ -241,8 +263,7 @@ class SerialClient private constructor(
     }
 
     private fun unwrap(error: Throwable, requestId: String): SerialException {
-        val cause = (error as? ExecutionException)?.cause ?: error
-        return cause as? SerialException ?: ClosedException(requestId, cause.message ?: "failed")
+        return error as? SerialException ?: ClosedException(requestId, error.message ?: "failed")
     }
 
     companion object {

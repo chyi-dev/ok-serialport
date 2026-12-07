@@ -5,17 +5,16 @@ import com.ok.serialport.listener.DataListener
 import com.ok.serialport.listener.TrafficListener
 import com.ok.serialport.listener.UnmatchedFrameListener
 import com.ok.serialport.match.FrameFilter
-import java.util.concurrent.CompletableFuture
 
 internal sealed interface EngineCommand {
     class Send(val ctx: RequestContext) : EngineCommand
-    class Cancel(val requestId: String, val future: CompletableFuture<Boolean>) : EngineCommand
-    class Connect(val waiter: CompletableFuture<Boolean>?) : EngineCommand
+    class Cancel(val requestId: String, val done: OneShot<Boolean>?) : EngineCommand
+    class Connect(val waiter: OneShot<Boolean>?) : EngineCommand
     data object Disconnect : EngineCommand
-    class Close(val done: CompletableFuture<Unit>) : EngineCommand
-    class CloseFinalize(val done: CompletableFuture<Unit>) : EngineCommand
+    class Close(val done: OneShot<Unit>) : EngineCommand
+    class CloseFinalize(val done: OneShot<Unit>) : EngineCommand
     data object ResetStats : EngineCommand
-    class AdvanceClock(val toNanos: Long, val done: CompletableFuture<Unit>) : EngineCommand
+    class AdvanceClock(val toNanos: Long, val done: OneShot<Unit>) : EngineCommand
     class BytesReceived(val generation: Long, val chunk: ByteArray) : EngineCommand
     class ReadIdle(val generation: Long) : EngineCommand
     class ReadFailed(val generation: Long, val error: Throwable) : EngineCommand

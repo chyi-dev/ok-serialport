@@ -21,6 +21,7 @@ import com.ok.serialport.frame.FrameKind
 import com.ok.serialport.listener.ResponseListener
 import com.ok.serialport.match.MatchRule
 import com.ok.serialport.transport.FakeTransport
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -250,9 +251,9 @@ class SessionEngineTest {
                 .build()
         )
         awaitWritten(1)
-        opened.advanceClock(1_000_000_000L).get(2, TimeUnit.SECONDS)
+        opened.advanceClock(1_000_000_000L)
         awaitWritten(2)
-        opened.advanceClock(2_000_000_000L).get(2, TimeUnit.SECONDS)
+        opened.advanceClock(2_000_000_000L)
         assertTrue(latch.await(2, TimeUnit.SECONDS))
         val timeout = error.get() as RequestTimeoutException
         assertEquals(TimeoutPhase.DATA, timeout.phase)
@@ -275,7 +276,7 @@ class SessionEngineTest {
         awaitWritten(1)
         transport.inject(byteArrayOf(0x11))
         Thread.sleep(40)
-        opened.advanceClock(1_000_000_000L).get(2, TimeUnit.SECONDS)
+        opened.advanceClock(1_000_000_000L)
         assertTrue(latch.await(2, TimeUnit.SECONDS))
         assertEquals(1, transport.written.size)
         assertTrue(error.get() is RequestTimeoutException)
@@ -289,7 +290,7 @@ class SessionEngineTest {
         val latch = CountDownLatch(1)
         val id = opened.send(request(byteArrayOf(0x01), listener(null, latch, error)))
         Thread.sleep(40)
-        assertTrue(opened.cancel(id).get(2, TimeUnit.SECONDS))
+        assertTrue(runBlocking { opened.cancelSuspend(id) })
         transport.unblockWrites()
         assertTrue(latch.await(2, TimeUnit.SECONDS))
         assertTrue(error.get() is CancelledException)
@@ -391,10 +392,10 @@ class SessionEngineTest {
         )
         awaitWritten(1)
         assertArrayEquals(byteArrayOf(0x11), transport.written[0])
-        opened.advanceClock(1_000_000_000L).get(2, TimeUnit.SECONDS)
+        opened.advanceClock(1_000_000_000L)
         awaitWritten(2)
         assertArrayEquals(byteArrayOf(0x12), transport.written[1])
-        opened.advanceClock(2_000_000_000L).get(2, TimeUnit.SECONDS)
+        opened.advanceClock(2_000_000_000L)
         assertTrue(latch.await(2, TimeUnit.SECONDS))
         assertTrue(error.get() is RequestTimeoutException)
     }

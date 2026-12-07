@@ -3,7 +3,6 @@ package com.ok.serialport.engine
 import com.ok.serialport.SerialRequest
 import com.ok.serialport.SerialResponse
 import com.ok.serialport.frame.Frame
-import java.util.concurrent.CompletableFuture
 
 enum class RequestState {
     QUEUED, SENDING, WAITING_ACK, WAITING_DATA, RETRY_WAIT,
@@ -14,9 +13,9 @@ enum class RequestState {
 }
 
 class RequestContext(
-    val request: SerialRequest,
-    val future: CompletableFuture<List<SerialResponse>> = CompletableFuture()
+    val request: SerialRequest
 ) {
+    internal val done: OneShot<List<SerialResponse>> = OneShot()
     var state: RequestState = RequestState.QUEUED
     var writtenAtNanos: Long = 0
     var lastResponseNanos: Long = 0

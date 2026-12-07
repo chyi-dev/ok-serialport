@@ -237,7 +237,7 @@ com.ok.serialport.core
 - ConnectionWorker 只产生 `OpenResult(generation, success/error)` 事件；`connectionGeneration` 的递增和过期事件丢弃由 EngineLoop 做。
 - API 调用方生成 `requestId`，再通过命令队列提交 `SendRequest`、`CancelRequest`、`Disconnect` 等命令。
 - Reader → EngineLoop 的事件队列有界；满时阻塞 Reader，不丢字节。
-- 回调线程只读取已构造好的不可变快照（`SerialResponse`、`SerialStats`）；完成 `CompletableFuture` 的动作在 EngineLoop，不在回调线程。
+- 回调线程只读取已构造好的不可变快照（`SerialResponse`、`SerialStats`）；完成阻塞等待和协程的动作在 EngineLoop，不在回调线程。
 - `state`、`isConnected`、`SerialStats` 对外只发布 `@Volatile` 不可变快照，调用线程读到的是一致状态，不直接读引擎的可变字段。
 
 ### 5.3 引擎循环
@@ -293,7 +293,7 @@ while (running) {
 
 - **v1 固定串行投递**：默认使用独立单线程 `SerialCallback`，保证顺序且不与 UI 耦合。
 - `Builder.callbacksOnMainThread(true)` 使用 Android 主线程；`callbackExecutor(executor)` 必须是单线程或串行 Executor。多线程调度会破坏「同一请求、同一监听器按产生顺序投递」，不属于 v1；需要并发处理时由监听器内部自行分发。
-- 发送成功/失败/完成由 EngineLoop 直接完成 `CompletableFuture`，不经过回调线程；用户回调只做通知。
+- 发送成功/失败/完成由 EngineLoop 直接完成阻塞等待和协程，不经过回调线程；用户回调只做通知。
 - 引擎线程与回调线程的禁调 API 清单统一见 §5.7（含 `connectBlocking` 与 `close`）。
 - `onResponse` / `onComplete` / `onFailure` 是终态或关键回调，不丢弃；终态事件走独立可靠队列。该队列**不设硬上限**（每个请求的终态回调次数本身有界），引擎线程永不在其上阻塞；队列深度超过高水位时告警并计入 `callbackSlow`。只允许 `TrafficListener` 和调试日志类事件因拥挤被丢弃（计数）。
 - `onSent` 在每次实际写入（含重试）后投递（§12.3）。
@@ -342,7 +342,8 @@ class SerialClient private constructor(...) : AutoCloseable {
     fun sendBlocking(request: SerialRequest): SerialResponse
     suspend fun sendSuspend(request: SerialRequest): SerialResponse
     suspend fun sendAll(request: SerialRequest): List<SerialResponse>   // 收满 expectedResponses 后返回
-    fun cancel(requestId: String): CompletableFuture<Boolean>           // 非阻塞投递；true=找到并进入 CANCELLED
+    fun cancel(requestId: String, onResult: ((Result<Boolean>) -> Unit)? = null) // 非阻塞投递
+    suspend fun cancelSuspend(requestId: String): Boolean               // true=找到并进入 CANCELLED
 
     // ---- 监听 ----
     fun addConnectionListener(listener: ConnectionListener): ListenerHandle
@@ -568,7 +569,7 @@ stateDiagram-v2
 - `connect()`：`CONNECTING` / `CONNECTED` / `RECONNECT_WAIT` 下幂等；只有 `IDLE` / `FAILED` / `LOST`，或 `disconnect()` 产生的 `CLOSED` 进入新的打开（`close()` 产生的 `CLOSED` 不可重连）。
 - `connectBlocking(timeoutMs)`：等到 `CONNECTED`、`FAILED`、`CLOSED` 或超时；超时不取消后台重连。
 - `disconnect()`：结束当前会话，状态置 `CLOSED`，之后可以再次 `connect()`。
-- `close()`：终结操作。线程停止后，`connect()` / `send()` 抛 `ClosedException`，`cancel()` 的 future 以 `ClosedException` 完成，监听器清空，状态保持 `CLOSED`；状态图中的 `CLOSED → CONNECTING` 只适用于 `disconnect()` 产生的 `CLOSED`。
+- `close()`：终结操作。线程停止后，`connect()` / `send()` 抛 `ClosedException`，`cancel()` 的回调或 `cancelSuspend()` 以 `ClosedException` 失败，监听器清空，状态保持 `CLOSED`；状态图中的 `CLOSED → CONNECTING` 只适用于 `disconnect()` 产生的 `CLOSED`。
 
 ### 7.2 重连策略
 
@@ -916,7 +917,7 @@ sequenceDiagram
 - `sequence` 口径：`waitData = true` 时只统计数据响应，ACK 不占序号；`waitData = false` 时该 ACK 就是唯一响应，`sequence = 1`。
 - `elapsedMs`：ACK 完成取 ACK 到达时间，数据完成取最后一个数据帧到达时间。
 - 超时口径见 §12.2：ACK 阶段用 `ackTimeoutMs`，数据阶段用总截止 + 可选 idle。
-- `sendBlocking` 的 `get(timeout)` 超时只表示**调用方放弃等待**，不自动 cancel；要撤请求必须显式 `cancel`，此时请求可能仍在途（§12.4）。
+- `sendBlocking` 的等待超时只表示**调用方放弃等待**，不自动 cancel；要撤请求必须显式 `cancel`，此时请求可能仍在途（§12.4）。
 
 ## 12. 超时、重试、取消
 
@@ -957,7 +958,7 @@ class DeadlineQueue {
 
 ### 12.4 取消
 
-- `cancel(requestId)` 是**非阻塞投递**，返回 `CompletableFuture<Boolean>`：`true` 表示引擎处理命令时找到了该请求并转入 `CANCELLED`；`false` 表示未找到或已终态。调用方不关心结果可忽略返回值。
+- `cancel(requestId)` 是**非阻塞投递**。不传回调时忽略结果；传入 `onResult` 时，`Result.success(true)` 表示引擎处理命令时找到了该请求并转入 `CANCELLED`，`success(false)` 表示未找到或已终态，客户端已永久关闭时为 `Result.failure(ClosedException)`。`cancelSuspend(requestId)` 挂起直到同一结果，已永久关闭时抛 `ClosedException`。
 - 从队列/在途/截止时间结构中移除，进入 `CANCELLED`，回调 `onFailure(CancelledException)`。
 - 处于 `SENDING`（已交 Writer、未 `WriteCompleted`）的请求也可取消，进入 `CANCELLED`；`WriteCompleted` 到达后引擎发现已取消，丢弃响应、不启动超时。取消生效有“字节已交 Writer”的可见延迟，`onFailure` 可能在字节上线之后到达。
 - 已写出但未响应的请求无法撤回设备侧；设备仍可能回应，引擎侧忽略该响应并计入 `unmatchedFrames`/`ackMismatch`（按是否 armed）。
@@ -1033,7 +1034,7 @@ val response = client.sendBlocking(
 )
 ```
 
-- 内部 `CompletableFuture.get(timeout + 缓冲)`，由 EngineLoop 直接完成，不经过回调线程。
+- 内部等待 `timeout + 缓冲`，由 EngineLoop 直接完成，不经过回调线程。
 - 超时抛 `RequestTimeoutException`；失败抛对应 `SerialException`。
 - 禁止在 EngineLoop/CallbackDispatcher 线程调用，直接抛 `ConfigurationException`。
 - 要求 `expectedResponses == 1`；多收用 §14.4 的 `sendAll` 或回调。
@@ -1050,7 +1051,7 @@ suspend fun readStatus(): SerialResponse =
 ```
 
 - `sendSuspend` 要求 `expectedResponses == 1`；`sendAll` 用于多收。
-- future 由 EngineLoop 直接完成；协程取消会调用 `cancel(requestId)`。
+- 挂起由 EngineLoop 直接恢复；协程取消会调用 `cancel(requestId)`。
 - 与回调方式共享同一引擎路径，行为一致。
 
 ### 14.4 多收挂起
@@ -1208,7 +1209,7 @@ class FrameOverflowException(...)
 | 多收请求超时重试 | 已收到响应后不重试，直接失败 |
 | 取消已发出的请求 | 引擎侧终结，但无法撤回已写入设备的数据 |
 | `close()` 重复调用 | 幂等 |
-| `close()` 之后调用 API | `connect`/`send` 抛 `ClosedException`，`cancel` future 以 `ClosedException` 完成；状态保持 `CLOSED`（§7.1） |
+| `close()` 之后调用 API | `connect`/`send` 抛 `ClosedException`，`cancel` 回调或 `cancelSuspend` 以 `ClosedException` 失败；状态保持 `CLOSED`（§7.1） |
 | `disconnect()` 之后 | 状态 `CLOSED`，可再次 `connect()`（§7.1） |
 | 统计关闭时读取 | `stats()` 返回零值快照，不抛异常 |
 
@@ -1234,7 +1235,7 @@ class FrameOverflowException(...)
 - `SENDING` 中 cancel：`WriteCompleted` 后丢弃响应，终态为 `CANCELLED`。
 - 截止时间不饿死：持续注入入站事件时超时/重试仍按时触发；单轮最多处理 K 个事件。
 - 重连清理：旧连接的半帧、待写字节、过期 `WriteCompleted` 不进入新会话；重连后管线从 `disarm` 状态开始。
-- `close()` 后 `connect`/`send` 抛 `ClosedException`，`cancel` future 以 `ClosedException` 完成；`disconnect()` 后可再次 `connect`。
+- `close()` 后 `connect`/`send` 抛 `ClosedException`，`cancel` 回调或 `cancelSuspend` 以 `ClosedException` 失败；`disconnect()` 后可再次 `connect`。
 - 阻塞请求排在普通请求之后时按入队顺序发送、不插队；带 ACK 且 ACK 门满时按 §9.1 跳过等待，不算插队；发送门从它实际写完开始生效。
 - 普通请求 A 仍在等待响应时，紧邻其后的阻塞请求 B 可以被写出；A 的响应不影响 B 的门。
 - 阻塞请求重试期间门不释放，且重试不进入发送队列。
@@ -1459,7 +1460,7 @@ println("sent=${stats.requestsSent}, success=${stats.successCount}, " +
 
 1. **多收语义**：`sendBlocking` / `sendSuspend` 要求 `expectedResponses == 1`；完整多收用 `sendAll`（协程，返回完整列表）或回调逐帧 `onResponse`。
 2. **断线时排队请求**：已排队未发送的请求立即失败 `ConnectionLostException`，不跨重连保留。
-3. **回调与完成信号**：默认独立单线程 `SerialCallback`；future 在 EngineLoop 完成；终态回调不丢弃、可靠队列不设硬上限、引擎线程不阻塞，超过高水位记 `callbackSlow`；在 EngineLoop/CallbackDispatcher 线程调用阻塞 API 抛 `ConfigurationException`。
+3. **回调与完成信号**：默认独立单线程 `SerialCallback`；阻塞等待和协程在 EngineLoop 完成；终态回调不丢弃、可靠队列不设硬上限、引擎线程不阻塞，超过高水位记 `callbackSlow`；在 EngineLoop/CallbackDispatcher 线程调用阻塞 API 抛 `ConfigurationException`。
 4. **统计关闭时**：`stats()` 返回零值快照，不抛异常。
 5. **重试排队**：非阻塞请求重试插入发送队列头部，先于尚未开始发送的请求；阻塞（exclusive）请求重试不重新入队，继续占用发送门直接重发。
 6. **Flow 适配**：本次不引入 Flow；多收使用 `sendAll`，被动监听继续使用 `DataListener`。
@@ -1475,7 +1476,7 @@ println("sent=${stats.requestsSent}, success=${stats.successCount}, " +
 13. **基线效力**：本文是 `com.ok.serialport.core` 新实现的唯一设计基线，仓库内其他文档不作为规范依据（见文首）。
 14. **组合语义**：`waitData=true` 时 ACK 不计入 `expectedResponses`，`waitData=false` 时 ACK 即唯一响应（`sequence = 1`）；后者要求 `expectedResponses == 1`；`expectedResponses = 0` 与 `AckNakConfig` 互斥；数据阶段用总截止 + 可选 idle 截止（§11.5、§12.2）。
 15. **扩展点线程**：`MatchRule`/`AckNakHandler`/`FrameFilter`/`FrameDecoder`/`FrameAdapter`/`SerialLogger` 在 EngineLoop 上执行，必须纯函数式、快速返回；监听器回调在 CallbackDispatcher（§5.7）。
-16. **取消**：`cancel` 非阻塞投递，返回 `CompletableFuture<Boolean>`；`SENDING` 可取消，`WriteCompleted` 后丢弃响应（§12.4）。
+16. **取消**：`cancel` 非阻塞投递，结果经 Kotlin 回调或 `cancelSuspend` 返回；`SENDING` 可取消，`WriteCompleted` 后丢弃响应（§12.4）。
 17. **写背压**：非阻塞 `offer` + `writeBlocked`/`WriteDrained`；关闭信号走独立控制位，不排 `EventQueue`（§5.4）。
 18. **`sendBlocking` 超时**：只表示调用方放弃等待，不自动 cancel；请求可能仍在途（§11.5）。
 19. **`sendIntervalMs` 默认 0**，全文档唯一说法。
