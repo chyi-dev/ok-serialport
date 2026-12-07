@@ -1,15 +1,24 @@
 package com.ok.serialport.frame
 
+/**
+ * 拆包器：阻塞读得到的字节流在此切成完整帧。
+ * 在引擎线程调用，不得持有 I/O。
+ */
 interface FrameDecoder {
     fun feed(chunk: ByteArray, offset: Int = 0, length: Int = chunk.size): List<Frame>
     fun reset()
 }
 
+/**
+ * 支持 ACK/NAK 控制 token 的解码器。
+ * 仅在 [arm] 之后消费控制字节；[disarm] 后残留交给内层数据解码。
+ */
 interface ControlTokenAware {
     fun arm(ackTokens: List<ByteArray>, nakTokens: List<ByteArray>)
     fun disarm()
 }
 
+/** 一帧的不可变快照；[bytes] 已拷贝，调用方可安全持有。 */
 class Frame(
     bytes: ByteArray,
     val receivedAtNanos: Long,

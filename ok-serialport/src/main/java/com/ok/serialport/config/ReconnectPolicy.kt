@@ -3,6 +3,10 @@ package com.ok.serialport.config
 import com.ok.serialport.error.ConfigurationException
 import kotlin.math.min
 
+/**
+ * 自动重连策略。次数用尽后进入 [com.ok.serialport.connection.ConnectionState.FAILED]。
+ * [maxAttempts] 为 `0` 表示不限制次数。
+ */
 data class ReconnectPolicy(
     val maxAttempts: Int = 3,
     val initialDelayMs: Long = 1000,

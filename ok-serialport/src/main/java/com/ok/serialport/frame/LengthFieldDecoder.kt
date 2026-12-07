@@ -4,6 +4,10 @@ import com.ok.serialport.error.ConfigurationException
 import com.ok.serialport.error.FrameOverflowException
 import java.nio.ByteOrder
 
+/**
+ * 长度字段拆包。
+ * [lengthIncludesHeader] 为 true 时字段值含头部；否则为后续负载长度。
+ */
 class LengthFieldDecoder(
     val lengthFieldOffset: Int,
     val lengthFieldSize: Int,

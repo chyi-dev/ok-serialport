@@ -1,5 +1,6 @@
 package com.ok.serialport.stats
 
+/** 引擎线程上的可变计数器；对外只发布 [snapshot] 不可变副本。 */
 internal class StatsCollector {
     var connectAttempts = 0L
     var connectSuccesses = 0L

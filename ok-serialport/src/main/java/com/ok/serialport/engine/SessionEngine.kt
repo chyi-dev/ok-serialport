@@ -49,6 +49,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * 单线程状态核心：队列、在途表、匹配、超时、ACK 门、连接状态只在本线程修改。
+ *
+ * 发送门：独占请求写出后到终态前不再派发后续请求。
+ * ACK 门：同时 WAITING_ACK 的数量受 [SerialConfig.ackConcurrency] 限制。
+ * 关闭顺序：先停 Reader/Writer 并 join，再关 fd，最后排空回调。
+ */
 internal class SessionEngine(
     private val config: SerialConfig,
     private val transport: Transport,
@@ -197,6 +204,10 @@ internal class SessionEngine(
         }
     }
 
+    /**
+     * 处理连接命令。
+     * [connectBlocking] 的等待者挂在 [connectWaiters]：成功为 true，重连失败为 false，永久关闭时 fail。
+     */
     private fun onConnect(waiter: OneShot<Boolean>?) {
         if (permanentlyClosed) {
             waiter?.fail(ClosedException())
@@ -279,6 +290,10 @@ internal class SessionEngine(
         connectionManager.requestClose(null)
     }
 
+    /**
+     * 永久关闭：停读写线程并 join，再关 fd，最后经 [onCloseFinalize] 排空回调。
+     * 进行中的 connect 等待者以 [ClosedException] 失败。
+     */
     private fun onClose(done: OneShot<Unit>) {
         if (closeStarted) {
             done.succeed(Unit)
@@ -760,6 +775,7 @@ internal class SessionEngine(
         advance?.succeed(Unit)
     }
 
+    /** 进入唯一终态：完成阻塞/协程槽，再投递用户回调；重复调用无效。 */
     private fun finish(ctx: RequestContext, outcome: RequestState, error: SerialException?) {
         if (ctx.state.terminal) return
         ctx.state = outcome
@@ -933,6 +949,7 @@ internal class SessionEngine(
         if (waiter != null && !waiter.isDone) connectWaiters.add(waiter)
     }
 
+    /** 结束所有挂起的 connectBlocking 等待者。 */
     private fun completeWaiters(connected: Boolean) {
         val waiters = connectWaiters.toList()
         connectWaiters.clear()

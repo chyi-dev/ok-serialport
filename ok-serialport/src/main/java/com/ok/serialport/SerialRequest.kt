@@ -7,6 +7,14 @@ import com.ok.serialport.listener.ResponseListener
 import com.ok.serialport.match.MatchRule
 import java.util.UUID
 
+/**
+ * 一次发送请求。
+ *
+ * - [timeoutMs]：自写完成起算的总截止时间。
+ * - [idleTimeoutMs]：可选，数据阶段每次命中后刷新的空闲超时；与总截止任一先到期即失败。
+ * - [expectedResponses]：期望数据响应条数；`0` 表示写成功即完成。
+ * - [exclusive]：独占发送门，写出后直到终态不再派发后续请求。
+ */
 class SerialRequest private constructor(
     val requestId: String,
     payload: ByteArray,
@@ -67,14 +75,18 @@ class SerialRequest private constructor(
 
         fun tag(tag: String): Builder = apply { this.tag = tag }
 
+        /** 自写完成起算的总截止，毫秒。 */
         fun timeoutMs(ms: Long): Builder = apply { timeoutMs = ms }
 
+        /** 数据阶段空闲超时；每次匹配命中后刷新。 */
         fun idleTimeoutMs(ms: Long): Builder = apply { idleTimeoutMs = ms }
 
+        /** 数据阶段零响应时的整包重发次数，与 ACK 重试分开计数。 */
         fun retry(count: Int): Builder = apply { retryCount = count }
 
         fun expectedResponses(count: Int): Builder = apply { expectedResponses = count }
 
+        /** 标记独占请求：写出后发送门保持关闭直到终态。 */
         fun exclusive(): Builder = apply { exclusive = true }
 
         fun matchRule(rule: MatchRule): Builder = apply { matchRule = rule }

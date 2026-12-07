@@ -1,5 +1,6 @@
 package com.ok.serialport.log
 
+/** 一条结构化调试日志；[bytes] 已拷贝。 */
 class LogEvent(
     val timestampNanos: Long,
     val category: LogCategory,

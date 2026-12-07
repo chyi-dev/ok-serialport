@@ -1,5 +1,6 @@
 package com.ok.serialport.error
 
+/** 与 [SerialException] 对应的错误码。 */
 enum class ErrorCode {
     NOT_CONNECTED, CONNECTING, RECONNECT_WAIT, CONNECT_FAILED, CONNECTION_LOST,
     WRITE_FAILED, ACK_TIMEOUT, DATA_TIMEOUT, RESPONSE_TIMEOUT, NAK_REJECTED,

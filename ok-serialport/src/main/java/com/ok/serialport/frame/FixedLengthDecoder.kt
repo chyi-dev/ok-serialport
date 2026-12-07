@@ -2,6 +2,7 @@ package com.ok.serialport.frame
 
 import com.ok.serialport.error.ConfigurationException
 
+/** 定长帧拆包。 */
 class FixedLengthDecoder(val length: Int) : FrameDecoder {
     private var pending = ByteArray(0)
 

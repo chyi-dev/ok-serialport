@@ -1,5 +1,9 @@
 package com.ok.serialport.engine
 
+/**
+ * 待发送队列。准入计数与队列分离：重试重新入队不重复占 [maxPending]。
+ * [pollNext] 可跳过当前不可发送的请求（例如 ACK 门已满）。
+ */
 class SendQueue(private val maxPending: Int) {
     private val queue = ArrayDeque<RequestContext>()
     private var admittedCount = 0

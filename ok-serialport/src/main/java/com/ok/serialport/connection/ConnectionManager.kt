@@ -8,6 +8,10 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * 连接工作线程：执行阻塞的 open/close，结果以 [EngineCommand.OpenResult] 或关闭回调回引擎。
+ * 不持有第二套连接状态机。
+ */
 internal class ConnectionManager(
     private val transport: Transport,
     private val commands: BlockingQueue<EngineCommand>

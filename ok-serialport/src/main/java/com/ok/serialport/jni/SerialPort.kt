@@ -162,7 +162,9 @@ open class SerialPort(
     private external fun close()
 
     // JNI 按字节码方法名查找。internal 会被编成 readPoll$ok_serialport_debug，和 so 里的符号对不上。
+    /** 带超时读，native 侧用 poll，避免无数据时一直阻塞。 */
     external fun readPoll(buffer: ByteArray, timeoutMs: Int): Int
 
+    /** 带超时写，native 侧用 poll。 */
     external fun writePoll(buffer: ByteArray, timeoutMs: Int): Int
 }

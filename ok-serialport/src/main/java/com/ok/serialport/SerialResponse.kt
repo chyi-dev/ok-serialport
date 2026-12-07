@@ -1,5 +1,11 @@
 package com.ok.serialport
 
+/**
+ * 一次请求的响应快照。
+ *
+ * [sequence] 从 1 起；ACK 且 `waitDataAfterAck = false` 时 ACK 本身记为 `sequence = 1`。
+ * [elapsedMs] 从写完成到本帧到达的耗时。
+ */
 class SerialResponse(
     val requestId: String,
     val tag: String,

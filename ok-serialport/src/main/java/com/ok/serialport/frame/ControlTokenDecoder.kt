@@ -1,10 +1,10 @@
 package com.ok.serialport.frame
 
 /**
- * Token matching is snapshotted for the whole [feed] so an ACK and the data
- * behind it in the same chunk stay in that order. Leftover control bytes are
- * handed to the inner decoder on [disarm] — a partial token must not be stuck
- * once the request is no longer waiting for ACK.
+ * 在内层数据解码器前插入 ACK/NAK 控制 token 识别。
+ *
+ * 同一次 [feed] 内 token 集快照固定，保证同块中 ACK 与其后数据的顺序。
+ * [disarm] 时把残留控制字节交给内层，避免请求已离开 ACK 等待后半 token 卡住。
  */
 class ControlTokenDecoder(
     private val inner: FrameDecoder

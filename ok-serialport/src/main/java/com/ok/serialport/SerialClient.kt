@@ -43,6 +43,12 @@ import java.util.concurrent.TimeoutException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/**
+ * 串口客户端入口。
+ *
+ * 发送有三种用法：`send` 走 [ResponseListener]；`sendBlocking` 阻塞等待；
+ * `sendSuspend` / `sendAll` 挂起等待。监听器回调在回调线程，不在引擎线程。
+ */
 class SerialClient private constructor(
     private val config: SerialConfig,
     private val engine: SessionEngine,
@@ -50,6 +56,7 @@ class SerialClient private constructor(
     private val ownsCallbackExecutor: Boolean
 ) : AutoCloseable {
 
+    /** 当前连接状态快照，任意线程可读。 */
     val state: ConnectionState
         get() = engine.state()
 
@@ -59,11 +66,16 @@ class SerialClient private constructor(
     val devicePath: String
         get() = config.devicePath
 
+    /** 非阻塞发起连接；已在连接中或已连接时幂等。 */
     fun connect() {
         ensureOpen()
         engine.offer(EngineCommand.Connect(null))
     }
 
+    /**
+     * 阻塞等到连接成功、失败或超时。
+     * 超时返回 `false`，后台重连不会因此取消。
+     */
     fun connectBlocking(timeoutMs: Long = 3000): Boolean {
         engine.ensureCallable()
         ensureOpen()
@@ -76,11 +88,16 @@ class SerialClient private constructor(
         }
     }
 
+    /** 断开当前会话，之后仍可再次 [connect]。 */
     fun disconnect() {
         ensureOpen()
         engine.offer(EngineCommand.Disconnect)
     }
 
+    /**
+     * 永久关闭客户端。之后再调用 `connect` / `send` 会抛 [ClosedException]。
+     * 最多等待约 20 秒排空回调；超时仍返回。
+     */
     override fun close() {
         engine.ensureCallable()
         if (!engine.markClosed()) return
@@ -96,6 +113,10 @@ class SerialClient private constructor(
         }
     }
 
+    /**
+     * 非阻塞发送，结果经请求上的 [ResponseListener] 回调。
+     * @return 请求 ID，可用于 [cancel]
+     */
     fun send(request: SerialRequest): String {
         ensureOpen()
         validate(request)
@@ -103,6 +124,10 @@ class SerialClient private constructor(
         return request.requestId
     }
 
+    /**
+     * 阻塞等待单条响应。要求 `expectedResponses == 1`。
+     * 调用方等待超时只表示放弃等待，不会自动 [cancel]，请求可能仍在途。
+     */
     fun sendBlocking(request: SerialRequest): SerialResponse {
         engine.ensureCallable()
         if (request.expectedResponses != 1) {
@@ -120,6 +145,7 @@ class SerialClient private constructor(
         }
     }
 
+    /** 挂起等待单条响应。要求 `expectedResponses == 1`；协程取消会投递 [cancel]。 */
     suspend fun sendSuspend(request: SerialRequest): SerialResponse {
         engine.ensureCallable()
         if (request.expectedResponses != 1) {
@@ -129,6 +155,7 @@ class SerialClient private constructor(
         return responses.first()
     }
 
+    /** 挂起直到收满 `expectedResponses` 条响应；部分响应后失败不会返回已收到的列表。 */
     suspend fun sendAll(request: SerialRequest): List<SerialResponse> {
         engine.ensureCallable()
         if (request.expectedResponses < 1) {
@@ -137,6 +164,11 @@ class SerialClient private constructor(
         return awaitResponses(request)
     }
 
+    /**
+     * 非阻塞取消。不传 [onResult] 时忽略结果。
+     * `Result.success(true)` 表示找到并进入取消；`success(false)` 表示未找到或已终态；
+     * 客户端已永久关闭时为 `Result.failure(ClosedException)`。
+     */
     fun cancel(requestId: String, onResult: ((Result<Boolean>) -> Unit)? = null) {
         if (engine.isPermanentlyClosed()) {
             onResult?.invoke(Result.failure(ClosedException(requestId)))
@@ -153,6 +185,7 @@ class SerialClient private constructor(
         engine.offer(EngineCommand.Cancel(requestId, done))
     }
 
+    /** 挂起直到取消命令处理完；已永久关闭时抛 [ClosedException]。 */
     suspend fun cancelSuspend(requestId: String): Boolean {
         return suspendCancellableCoroutine { continuation ->
             cancel(requestId) { result ->

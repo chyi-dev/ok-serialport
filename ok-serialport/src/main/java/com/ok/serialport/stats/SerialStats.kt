@@ -1,5 +1,9 @@
 package com.ok.serialport.stats
 
+/**
+ * 统计快照，任意线程可读。
+ * 未开启统计时 [com.ok.serialport.SerialClient.stats] 返回 [zero]。
+ */
 data class SerialStats(
     val connectAttempts: Long,
     val connectSuccesses: Long,

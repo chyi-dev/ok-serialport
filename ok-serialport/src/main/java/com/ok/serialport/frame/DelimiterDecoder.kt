@@ -2,6 +2,7 @@ package com.ok.serialport.frame
 
 import com.ok.serialport.error.ConfigurationException
 
+/** 按分隔符切帧；分隔符本身不计入帧内容。 */
 class DelimiterDecoder(
     delimiter: ByteArray,
     private val maxFrameSize: Int = 64 * 1024

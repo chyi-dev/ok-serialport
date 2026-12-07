@@ -1,5 +1,6 @@
 package com.ok.serialport.engine
 
+/** 已交出写出或等待响应的在途请求表，按 requestId 索引。 */
 class InflightTable {
     private val map = LinkedHashMap<String, RequestContext>()
 

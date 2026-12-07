@@ -6,6 +6,7 @@ import com.ok.serialport.listener.TrafficListener
 import com.ok.serialport.listener.UnmatchedFrameListener
 import com.ok.serialport.match.FrameFilter
 
+/** 投递给引擎单线程的命令与 I/O 事件。可变状态只在引擎线程处理这些命令时修改。 */
 internal sealed interface EngineCommand {
     class Send(val ctx: RequestContext) : EngineCommand
     class Cancel(val requestId: String, val done: OneShot<Boolean>?) : EngineCommand
