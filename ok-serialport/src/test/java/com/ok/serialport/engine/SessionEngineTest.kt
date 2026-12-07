@@ -14,7 +14,10 @@ import com.ok.serialport.error.SerialException
 import com.ok.serialport.error.TimeoutPhase
 import com.ok.serialport.frame.ControlTokenDecoder
 import com.ok.serialport.frame.FixedLengthDecoder
+import com.ok.serialport.frame.Frame
+import com.ok.serialport.frame.FrameAdapter
 import com.ok.serialport.frame.FrameDecoder
+import com.ok.serialport.frame.FrameKind
 import com.ok.serialport.listener.ResponseListener
 import com.ok.serialport.match.MatchRule
 import com.ok.serialport.transport.FakeTransport
@@ -27,6 +30,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class SessionEngineTest {
@@ -346,6 +350,121 @@ class SessionEngineTest {
         assertTrue(latch.await(2, TimeUnit.SECONDS))
         assertEquals(0, client!!.stats().requestsSent)
         assertEquals(0, client!!.stats().successCount)
+    }
+
+    @Test
+    fun stackedAdaptersEncodeForwardAndAdaptReverse() {
+        val opened = open(FixedLengthDecoder(1)) {
+            addFrameAdapter(XorAdapter(0x01))
+            addFrameAdapter(XorAdapter(0x02))
+        }
+        val response = AtomicReference<SerialResponse>()
+        val latch = CountDownLatch(1)
+        opened.send(request(byteArrayOf(0x10), listener(response, latch, null)))
+        awaitWritten(1)
+        assertArrayEquals(byteArrayOf(0x13), transport.written[0])
+        transport.inject(byteArrayOf(0x20))
+        assertTrue(latch.await(2, TimeUnit.SECONDS))
+        assertArrayEquals(byteArrayOf(0x23), response.get().data)
+    }
+
+    @Test
+    fun encodeRunsAgainOnRetry() {
+        val counter = AtomicInteger(0)
+        val opened = open(FixedLengthDecoder(1)) {
+            addFrameAdapter(object : FrameAdapter {
+                override fun encode(request: SerialRequest, payload: ByteArray): ByteArray {
+                    val out = payload.copyOf()
+                    out[0] = (out[0] + counter.incrementAndGet()).toByte()
+                    return out
+                }
+            })
+        }
+        val error = AtomicReference<SerialException>()
+        val latch = CountDownLatch(1)
+        opened.send(
+            SerialRequest.Builder(byteArrayOf(0x10))
+                .timeoutMs(1000)
+                .retry(1)
+                .listener(listener(null, latch, error))
+                .build()
+        )
+        awaitWritten(1)
+        assertArrayEquals(byteArrayOf(0x11), transport.written[0])
+        opened.advanceClock(1_000_000_000L).get(2, TimeUnit.SECONDS)
+        awaitWritten(2)
+        assertArrayEquals(byteArrayOf(0x12), transport.written[1])
+        opened.advanceClock(2_000_000_000L).get(2, TimeUnit.SECONDS)
+        assertTrue(latch.await(2, TimeUnit.SECONDS))
+        assertTrue(error.get() is RequestTimeoutException)
+    }
+
+    @Test
+    fun emptyAdaptDropsTheFrame() {
+        val opened = open(FixedLengthDecoder(1)) {
+            addFrameAdapter(object : FrameAdapter {
+                override fun adapt(
+                    frame: Frame,
+                    acks: List<ByteArray>,
+                    naks: List<ByteArray>
+                ): List<Frame> = emptyList()
+            })
+        }
+        val response = AtomicReference<SerialResponse>()
+        val latch = CountDownLatch(1)
+        opened.send(request(byteArrayOf(0x01), listener(response, latch, null)))
+        awaitWritten(1)
+        transport.inject(byteArrayOf(0x0A))
+        assertFalse(latch.await(200, TimeUnit.MILLISECONDS))
+        assertEquals(0, opened.stats().successCount)
+    }
+
+    @Test
+    fun adaptersAllowAckWithoutControlTokenDecoder() {
+        val opened = open(FixedLengthDecoder(1)) {
+            addFrameAdapter(object : FrameAdapter {
+                override fun adapt(
+                    frame: Frame,
+                    acks: List<ByteArray>,
+                    naks: List<ByteArray>
+                ): List<Frame> {
+                    if (acks.any { it.contentEquals(frame.bytes) }) {
+                        return listOf(Frame(frame.bytes, frame.receivedAtNanos, FrameKind.ACK))
+                    }
+                    return listOf(frame)
+                }
+            })
+        }
+        val latch = CountDownLatch(1)
+        opened.send(
+            SerialRequest.Builder(byteArrayOf(0x01))
+                .ackNak(AckNakConfig(ackTokens = listOf(byteArrayOf(0x06)), waitDataAfterAck = false))
+                .matchRule { _, _ -> false }
+                .listener(object : ResponseListener {
+                    override fun onComplete(requestId: String) {
+                        latch.countDown()
+                    }
+                })
+                .build()
+        )
+        awaitWritten(1)
+        transport.inject(byteArrayOf(0x06))
+        assertTrue(latch.await(2, TimeUnit.SECONDS))
+    }
+
+    private class XorAdapter(private val mask: Byte) : FrameAdapter {
+        override fun encode(request: SerialRequest, payload: ByteArray): ByteArray {
+            return payload.map { (it.toInt() xor mask.toInt()).toByte() }.toByteArray()
+        }
+
+        override fun adapt(
+            frame: Frame,
+            acks: List<ByteArray>,
+            naks: List<ByteArray>
+        ): List<Frame> {
+            val bytes = frame.bytes.map { (it.toInt() xor mask.toInt()).toByte() }.toByteArray()
+            return listOf(Frame(bytes, frame.receivedAtNanos, frame.kind))
+        }
     }
 
     private fun open(

@@ -57,8 +57,9 @@ class QueueFullException(
 
 class ConfigurationException(
     message: String,
-    requestId: String? = null
-) : SerialException(ErrorCode.CONFIGURATION, message, requestId = requestId)
+    requestId: String? = null,
+    cause: Throwable? = null
+) : SerialException(ErrorCode.CONFIGURATION, message, cause, requestId)
 
 class CancelledException(
     requestId: String? = null,

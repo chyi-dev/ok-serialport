@@ -20,6 +20,7 @@ import com.ok.serialport.error.RequestTimeoutException
 import com.ok.serialport.error.SerialException
 import com.ok.serialport.error.TimeoutPhase
 import com.ok.serialport.frame.ControlTokenAware
+import com.ok.serialport.frame.FrameAdapter
 import com.ok.serialport.frame.FrameDecoder
 import com.ok.serialport.listener.DataListener
 import com.ok.serialport.listener.ListenerHandle
@@ -228,8 +229,8 @@ class SerialClient private constructor(
         if (request.expectedResponses >= 1 && request.matchRule == null && config.defaultMatchRule == null) {
             throw ConfigurationException("match rule required", id)
         }
-        if (ack && config.frameDecoder !is ControlTokenAware) {
-            throw ConfigurationException("ACK requires a ControlTokenAware decoder", id)
+        if (ack && config.frameDecoder !is ControlTokenAware && config.frameAdapters.isEmpty()) {
+            throw ConfigurationException("ACK requires a ControlTokenAware decoder or frame adapter", id)
         }
         if (ack) {
             val ackConfig = request.ackNakConfig ?: config.defaultAckNak ?: AckNakConfig()
@@ -257,6 +258,7 @@ class SerialClient private constructor(
         private var parity: Parity = Parity.NONE
         private var flags: Int = 0
         private var frameDecoder: FrameDecoder? = null
+        private val frameAdapters = ArrayList<FrameAdapter>()
         private var reconnectPolicy: ReconnectPolicy = ReconnectPolicy()
         private var defaultMatchRule: MatchRule? = null
         private var defaultAckNak: AckNakConfig? = null
@@ -290,6 +292,8 @@ class SerialClient private constructor(
         fun flags(flags: Int): Builder = apply { this.flags = flags }
 
         fun frameDecoder(decoder: FrameDecoder): Builder = apply { frameDecoder = decoder }
+
+        fun addFrameAdapter(adapter: FrameAdapter): Builder = apply { frameAdapters.add(adapter) }
 
         fun reconnectPolicy(policy: ReconnectPolicy): Builder = apply { reconnectPolicy = policy }
 
@@ -347,8 +351,8 @@ class SerialClient private constructor(
             if (callbacksOnMainThread && callbackExecutor != null) {
                 throw ConfigurationException("choose callbacksOnMainThread or callbackExecutor")
             }
-            if (defaultAckNak != null && decoder !is ControlTokenAware) {
-                throw ConfigurationException("ACK requires a ControlTokenAware decoder")
+            if (defaultAckNak != null && decoder !is ControlTokenAware && frameAdapters.isEmpty()) {
+                throw ConfigurationException("ACK requires a ControlTokenAware decoder or frame adapter")
             }
             val activeLogger = logger ?: if (debug) LogcatSerialLogger() else null
             val serialConfig = SerialConfig(
@@ -359,6 +363,7 @@ class SerialClient private constructor(
                 parity = parity,
                 flags = flags,
                 frameDecoder = decoder,
+                frameAdapters = frameAdapters.toList(),
                 reconnectPolicy = reconnectPolicy,
                 defaultMatchRule = defaultMatchRule,
                 defaultAckNak = defaultAckNak,

@@ -404,6 +404,18 @@ internal class SessionEngine(
     }
 
     private fun beginWrite(ctx: RequestContext) {
+        val bytes = try {
+            encodePayload(ctx.request)
+        } catch (error: Throwable) {
+            finish(
+                ctx,
+                RequestState.FAILED,
+                ConfigurationException("frame adapter encode failed", ctx.request.requestId, error)
+            )
+            pumpSend()
+            return
+        }
+        ctx.encodedPayload = bytes
         ctx.state = RequestState.SENDING
         if (inflight.get(ctx.request.requestId) == null) inflight.add(ctx)
         if (needsAck(ctx)) {
@@ -419,8 +431,8 @@ internal class SessionEngine(
         val job = WriteJob(
             connectionGeneration,
             ctx.request.requestId,
-            ctx.request.payload,
-            writeTimeoutMs(ctx.request.payload.size)
+            bytes,
+            writeTimeoutMs(bytes.size)
         )
         if (!writer.offer(job)) {
             writeBlocked = true
@@ -434,7 +446,7 @@ internal class SessionEngine(
             return
         }
         writeBlocked = true
-        log(LogCategory.IO, LogLevel.DEBUG, "handoff ${ctx.request.payload.size} bytes", ctx.request.payload, ctx.request.requestId)
+        log(LogCategory.IO, LogLevel.DEBUG, "handoff ${bytes.size} bytes", bytes, ctx.request.requestId)
     }
 
     private fun onWriteCompleted(generation: Long, requestId: String, writtenAt: Long) {
@@ -449,9 +461,10 @@ internal class SessionEngine(
             return
         }
         ctx.writtenAtNanos = writtenAt
+        val sent = ctx.encodedPayload ?: ctx.request.payload
         count {
             requestsSent++
-            bytesSent += ctx.request.payload.size.toLong()
+            bytesSent += sent.size.toLong()
         }
         postRequest(ctx) { it.onSent(ctx.request.requestId) }
         postTrafficSend(ctx, writtenAt)
@@ -503,7 +516,7 @@ internal class SessionEngine(
         }
         val frames = config.frameDecoder.feed(chunk)
         noteDecoderStats(frames.size)
-        for (frame in frames) dispatchFrame(stamp(frame), notify = true)
+        for (frame in adaptFrames(frames)) dispatchFrame(stamp(frame), notify = true)
     }
 
     private fun onReadIdle(generation: Long) {
@@ -934,10 +947,52 @@ internal class SessionEngine(
     }
 
     private fun postTrafficSend(ctx: RequestContext, at: Long) {
-        val copy = ctx.request.payload.copyOf()
+        val copy = (ctx.encodedPayload ?: ctx.request.payload).copyOf()
         for (listener in trafficListeners.toList()) {
             callbacks.postDroppable { listener.onSend(ctx.request.requestId, copy, at) }
         }
+    }
+
+    private fun encodePayload(request: SerialRequest): ByteArray {
+        var bytes = request.payload
+        for (adapter in config.frameAdapters) {
+            bytes = adapter.encode(request, bytes)
+        }
+        return bytes
+    }
+
+    private fun adaptFrames(frames: List<Frame>): List<Frame> {
+        if (config.frameAdapters.isEmpty() || frames.isEmpty()) return frames
+        val (acks, naks) = waitingAckTokens()
+        var current = frames
+        for (adapter in config.frameAdapters.asReversed()) {
+            if (current.isEmpty()) break
+            val next = ArrayList<Frame>()
+            for (frame in current) {
+                try {
+                    next += adapter.adapt(frame, acks, naks)
+                } catch (error: Throwable) {
+                    log(LogCategory.IO, LogLevel.WARN, "frame adapter adapt ${error.message}", frame.bytes, null)
+                }
+            }
+            current = next
+        }
+        return current
+    }
+
+    private fun waitingAckTokens(): Pair<List<ByteArray>, List<ByteArray>> {
+        val waiting = inflight.values().filter {
+            it.state == RequestState.WAITING_ACK || (it.state == RequestState.SENDING && needsAck(it))
+        }
+        if (waiting.isEmpty()) return emptyList<ByteArray>() to emptyList()
+        val acks = ArrayList<ByteArray>()
+        val naks = ArrayList<ByteArray>()
+        for (ctx in waiting) {
+            val (a, n) = resolveTokens(ctx.request)
+            acks += a
+            naks += n
+        }
+        return acks to naks
     }
 
     private fun eachConnection(block: (ConnectionListener) -> Unit) {

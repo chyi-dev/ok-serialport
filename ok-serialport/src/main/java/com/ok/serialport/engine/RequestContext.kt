@@ -24,6 +24,7 @@ class RequestContext(
     var ackRetriesUsed: Int = 0
     var dataRetriesUsed: Int = 0
     var holdsAckGate: Boolean = false
+    var encodedPayload: ByteArray? = null
     val responses: MutableList<SerialResponse> = ArrayList()
     val earlyFrames: MutableList<Frame> = ArrayList()
     val deadlines: MutableMap<DeadlineKind, Long> = HashMap()

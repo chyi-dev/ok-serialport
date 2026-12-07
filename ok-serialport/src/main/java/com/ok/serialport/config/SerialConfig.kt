@@ -1,5 +1,6 @@
 package com.ok.serialport.config
 
+import com.ok.serialport.frame.FrameAdapter
 import com.ok.serialport.frame.FrameDecoder
 import com.ok.serialport.log.SerialLogger
 import com.ok.serialport.match.MatchRule
@@ -13,6 +14,7 @@ class SerialConfig(
     val parity: Parity,
     val flags: Int,
     val frameDecoder: FrameDecoder,
+    val frameAdapters: List<FrameAdapter>,
     val reconnectPolicy: ReconnectPolicy,
     val defaultMatchRule: MatchRule?,
     val defaultAckNak: AckNakConfig?,

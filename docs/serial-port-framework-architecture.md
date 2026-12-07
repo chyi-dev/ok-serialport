@@ -18,7 +18,7 @@
 - 请求没有稳定 ID，超时、取消、重连时难以精确对应。
 - 现有 `ResponseRule.match(request, receive)` 带请求参数；新草案的 `MatchRule.matches(frame)` 丢了请求，相同指令并发时无法关联，属于退步。
 - 现有数据阶段超时重试只刷新等待时间、不重发；新草案改成零响应时整包重发，属于行为变更，需要写明。
-- 现有请求/响应拦截器和 `open(flags)` 没有进入新 API，也没有列为非目标。
+- 现有请求/响应拦截器由有序 `FrameAdapter` 承接；`open(flags)` 保留在 `SerialConfig`。
 - `cfmakeraw` 后没有显式设置 `VTIME`，阻塞读在无数据/拔线时不会返回；只靠读 EOF/写失败发现断线，在真机上会漏掉只读等待中的掉线。
 - 调试只有零散日志，统计只有粗粒度计数。
 - 仓库内多份设计文档相互冲突，缺少统一基线。
@@ -41,7 +41,7 @@
 - 不兼容现有 `OkSerialPort` / `Request` / `ResponseProcess` API。
 - 不实现 USB 串口、蓝牙串口；底层仍是 `/dev/ttyS*` 直连。
 - 不提供跨进程/服务端能力。
-- 不提供现有请求/响应拦截器；`open` 的 `flags` 保留在 `SerialConfig`，默认 0。
+- 不提供旧的 OkHttp 式请求/响应拦截器；改为有序的 `FrameAdapter`（发送正序 `encode`，回包逆序 `adapt`）。MDB 透传等协议适配放在应用示例，不进框架。`open` 的 `flags` 保留在 `SerialConfig`，默认 0。
 - 本次不引入 Flow 适配；一发多收用 `sendAll` 或回调。
 - 本次不产出实现代码。
 
@@ -76,7 +76,7 @@
 1. **状态单线程独占**：所有可变状态只在 EngineLoop 上修改，避免大锁和跨线程状态不一致。
 2. **I/O 与状态分离**：阻塞读、阻塞写、阻塞打开各自独立线程，只把事件投递给状态核心。
 3. **协议可插拔**：拆包、匹配、ACK 识别都是接口，框架只提供默认实现与优先级规则。
-4. **回调隔离**：监听器回调（`ResponseListener`/`ConnectionListener`/`TrafficListener`/`DataListener`/`UnmatchedFrameListener`）永不运行在引擎线程上，异常不影响引擎。**协议扩展点**（`MatchRule`、`AckNakHandler`、`FrameFilter`、`FrameDecoder`、`SerialLogger`）是纯函数式钩子，运行在 EngineLoop 上，必须快速返回、不得阻塞、不得回调用户（见 §5.7）。
+4. **回调隔离**：监听器回调（`ResponseListener`/`ConnectionListener`/`TrafficListener`/`DataListener`/`UnmatchedFrameListener`）永不运行在引擎线程上，异常不影响引擎。**协议扩展点**（`MatchRule`、`AckNakHandler`、`FrameFilter`、`FrameDecoder`、`FrameAdapter`、`SerialLogger`）是纯函数式钩子，运行在 EngineLoop 上，必须快速返回、不得阻塞、不得回调用户（见 §5.7）。
 5. **终态可控**：每个请求有且只有一个终态；断线、取消、超时、成功互斥。
 6. **可观测**：调试与统计是一等能力，而非事后补丁。
 7. **可测试**：解码器、匹配器、ACK 分类器是纯逻辑；引擎可注入假 Transport 与假时钟。
@@ -182,6 +182,7 @@ com.ok.serialport.core
 │   └── RequestContext.kt
 ├── frame/
 │   ├── FrameDecoder.kt
+│   ├── FrameAdapter.kt
 │   ├── FrameKind.kt
 │   ├── OverflowPolicy.kt
 │   ├── ControlTokenDecoder.kt
@@ -307,6 +308,7 @@ while (running) {
 | `AckNakHandler.classify/onAck/onNak` | EngineLoop | 同上 |
 | `FrameFilter.matches` | EngineLoop | 同上 |
 | `FrameDecoder.feed/reset`、`ControlTokenAware.arm/disarm` | EngineLoop | 同上；不得持有 I/O |
+| `FrameAdapter.encode/adapt` | EngineLoop | 同上；不得改输入数组；`adapt` 返回空列表即丢帧 |
 | `SerialLogger.log` | EngineLoop（调试开启时） | 不得阻塞；建议只做入队或异步落盘 |
 | `ResponseListener` / `ConnectionListener` / `TrafficListener` / `DataListener` / `UnmatchedFrameListener` | CallbackDispatcher | 可调用非阻塞 API；不得调用等待引擎的 API |
 | `SerialClient.send` / `cancel` / `connect` / `disconnect` / `add*Listener` | 任意线程 | 非阻塞投递，线程安全 |
@@ -359,6 +361,7 @@ class SerialClient private constructor(...) : AutoCloseable {
         fun parity(parity: Parity): Builder
         fun flags(flags: Int): Builder                 // open(2) flags，默认 0
         fun frameDecoder(decoder: FrameDecoder): Builder
+        fun addFrameAdapter(adapter: FrameAdapter): Builder  // 可多次；发送正序 encode，回包逆序 adapt
         fun reconnectPolicy(policy: ReconnectPolicy): Builder
         fun defaultMatchRule(rule: MatchRule): Builder      // 非空重载，支持 SAM 转换
         fun clearDefaultMatchRule(): Builder                // 清除全局规则
@@ -678,6 +681,17 @@ enum class OverflowPolicy { RESET, SKIP_ONE, FAIL }
 ### 8.4 自定义
 
 实现 `FrameDecoder` 即可，示例（文档附录）：带帧头 `0xAA 0x55` + 长度 + CRC 的协议。
+
+### 8.4.1 帧适配器
+
+切帧之后、匹配之前的有序变换。`Builder.addFrameAdapter` 可注册多个：发送按注册顺序 `encode`，回包按相反顺序 `adapt`。列表为空时路径不变。`adapt` 返回空列表即丢帧。配了适配器时，ACK 可不要求 `ControlTokenAware` 解码器（由适配器标 `Frame.kind`）。协议特例（如 MDB ASCII 透传）写在应用示例，不进框架。
+
+```kotlin
+interface FrameAdapter {
+    fun encode(request: SerialRequest, payload: ByteArray): ByteArray = payload
+    fun adapt(frame: Frame, acks: List<ByteArray>, naks: List<ByteArray>): List<Frame> = listOf(frame)
+}
+```
 
 ### 8.5 控制 token 的生效期（arm / disarm）
 
@@ -1274,7 +1288,7 @@ class FrameOverflowException(...)
 
 - 新框架使用独立包 `com.ok.serialport.core`，旧 `com.ok.serialport` 保留。
 - 文档给出旧 API → 新 API 的对照表（连接、发送、监听、统计）。
-- 拦截器不迁移；`open` 的 `flags` 通过 `SerialConfig.flags` 保留。`SerialConfig` 是 Builder 构建出的内部不可变配置（`devicePath/baudRate/dataBits/stopBits/parity/flags/...` 的最终值），`Builder.flags()` 是写入 `flags` 的唯一公开入口，文档中不再出现第二套配置类型。
+- 旧拦截器不原样迁移；用有序 `FrameAdapter` 替代（协议示例如 MDB ASCII 透传放在 demo）。`open` 的 `flags` 通过 `SerialConfig.flags` 保留。`SerialConfig` 是 Builder 构建出的内部不可变配置（`devicePath/baudRate/dataBits/stopBits/parity/flags/...` 的最终值），`Builder.flags()` 是写入 `flags` 的唯一公开入口，文档中不再出现第二套配置类型。
 - 旧 Demo 可逐步切换到新 API；本次不实施。
 
 ## 20. 风险与演进
@@ -1454,13 +1468,13 @@ println("sent=${stats.requestsSent}, success=${stats.successCount}, " +
 9. **ACK/NAK 解码与生效期**：ACK/NAK 是解码管线的控制帧阶段，与数据帧共享缓冲归属；token 集 = 请求级 ∪ 全局默认（请求级覆盖同类型），真实写入前 `arm`、进入 `WAITING_DATA`/终态 `disarm`，未 armed 时不消费字节；**ACK 门**默认并发 1，门满时带 ACK 请求不出队、不带 ACK 请求照常发；需要并发时用 `ackConcurrency` 配可按序号区分的 handler。
 10. **exclusive（B 方案）**：按入队顺序写，不等待在途普通请求；独占请求交出写入后不再派发后续请求，门保持到终态；响应区分依赖 `matches(request, frame)`。
 11. **同步失败与连接状态**：配置错误同步抛；队列满/未连接/连接中/重连等待/已关闭由 EngineLoop 异步失败；`connect()` 幂等；`connectBlocking` 超时不取消重连；关闭顺序统一为 Reader/Writer 先停并 join、ConnectionWorker 最后关闭 fd（§5.5）。
-12. **统计与非目标**：统计只在 EngineLoop 用普通 `Long` 更新并发布不可变快照；拦截器列非目标；`open(flags)` 保留在 `SerialConfig`；读空闲检测通过 `readIdleTimeout` + `ReadIdleAction`。
+12. **统计与非目标**：统计只在 EngineLoop 用普通 `Long` 更新并发布不可变快照；旧拦截器由有序 `FrameAdapter` 替代（MDB 等协议适配仅在 demo）；`open(flags)` 保留在 `SerialConfig`；读空闲检测通过 `readIdleTimeout` + `ReadIdleAction`。
 
 本轮修订新增的已定口径：
 
 13. **基线效力**：本文是 `com.ok.serialport.core` 新实现的唯一设计基线，仓库内其他文档不作为规范依据（见文首）。
 14. **组合语义**：`waitData=true` 时 ACK 不计入 `expectedResponses`，`waitData=false` 时 ACK 即唯一响应（`sequence = 1`）；后者要求 `expectedResponses == 1`；`expectedResponses = 0` 与 `AckNakConfig` 互斥；数据阶段用总截止 + 可选 idle 截止（§11.5、§12.2）。
-15. **扩展点线程**：`MatchRule`/`AckNakHandler`/`FrameFilter`/`FrameDecoder`/`SerialLogger` 在 EngineLoop 上执行，必须纯函数式、快速返回；监听器回调在 CallbackDispatcher（§5.7）。
+15. **扩展点线程**：`MatchRule`/`AckNakHandler`/`FrameFilter`/`FrameDecoder`/`FrameAdapter`/`SerialLogger` 在 EngineLoop 上执行，必须纯函数式、快速返回；监听器回调在 CallbackDispatcher（§5.7）。
 16. **取消**：`cancel` 非阻塞投递，返回 `CompletableFuture<Boolean>`；`SENDING` 可取消，`WriteCompleted` 后丢弃响应（§12.4）。
 17. **写背压**：非阻塞 `offer` + `writeBlocked`/`WriteDrained`；关闭信号走独立控制位，不排 `EventQueue`（§5.4）。
 18. **`sendBlocking` 超时**：只表示调用方放弃等待，不自动 cancel；请求可能仍在途（§11.5）。
