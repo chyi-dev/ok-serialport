@@ -6,7 +6,7 @@ import com.ok.serialport.jni.SerialPort
 import java.io.IOException
 
 /** 基于现有 JNI [com.ok.serialport.jni.SerialPort] 的默认传输实现。 */
-class JniTransport : Transport {
+class NativeTransport : Transport {
     private var port: SerialPort? = null
 
     override fun open(config: SerialConfig): DeviceInfo {

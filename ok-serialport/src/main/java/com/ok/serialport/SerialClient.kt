@@ -32,7 +32,7 @@ import com.ok.serialport.log.SerialLogger
 import com.ok.serialport.match.FrameFilter
 import com.ok.serialport.match.MatchRule
 import com.ok.serialport.stats.SerialStats
-import com.ok.serialport.transport.JniTransport
+import com.ok.serialport.transport.NativeTransport
 import com.ok.serialport.transport.Transport
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.Executor
@@ -446,7 +446,7 @@ class SerialClient private constructor(
                     Thread(runnable, "SerialCallback").apply { isDaemon = true }
                 }
             }
-            val engine = SessionEngine(serialConfig, transport ?: JniTransport(), clock, executor)
+            val engine = SessionEngine(serialConfig, transport ?: NativeTransport(), clock, executor)
             engine.start()
             return SerialClient(serialConfig, engine, executor, ownsExecutor)
         }
