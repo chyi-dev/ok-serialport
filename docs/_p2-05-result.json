@@ -1,0 +1,5 @@
+{
+  "id": "P2-05",
+  "status": "pass",
+  "detail": "rounds=20 connected=关闭 resp=true fdOk=true sample=[{\"i\":5,\"threads\":\"SerialConnect,SerialReader,SerialWriter,SerialEngine,SerialCallback\",\"fd\":1},{\"i\":10,\"threads\":\"SerialConnect,SerialReader,SerialWriter,SerialEngine,SerialCallback\",\"fd\":1},{\"i\":15,"
+}

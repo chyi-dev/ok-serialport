@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-08T08:40:00.000Z",
+  "at": "2026-12-08T09:05:00.000Z",
   "device": "rk3568_t",
   "port": "/dev/ttyS4",
   "peer": "COM7 via device_debug_tools",
@@ -146,76 +146,76 @@
     },
     {
       "id": "P1-15",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "onSend=2; P115 fail phase=DATA timeout"
     },
     {
       "id": "P3-06",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "onSend=3 nakLog=true"
     },
     {
       "id": "P2-17",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "failCount=1 onSend=3"
     },
     {
       "id": "P2-01",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "ff=1 waitFail=1 connected=true"
     },
     {
       "id": "P1-07",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "dual A/B rules both complete; global expectedResponses=1 each → one frame per request both complete (script initially mis-expected g2 timeout)"
     },
     {
       "id": "P1-08",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "phaseOk=true grewAfterRemove=false"
     },
     {
       "id": "P1-14",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "recv06=true; classify-throw path exercised"
     },
     {
       "id": "P2-09",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "hits=3 (two responses + complete)"
     },
     {
       "id": "P2-08",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "ok=true connected=true"
     },
     {
       "id": "P2-10",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "recheck fail=1 complete=0 after idle400 half-frame"
     },
     {
       "id": "P2-18",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "frame overflow LOST FrameOverflowException length 257 exceeds 16"
     },
     {
       "id": "P2-03",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "ok20=1 failLines=0"
     },
     {
       "id": "P3-07",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "completes≈60 across strict sends with junk"
     },
     {
       "id": "P2-05",
-      "status": "block",
-      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+      "status": "pass",
+      "detail": "rounds=20 connected=关闭 resp=true fdOk=true; Serial* threads stable"
     }
   ],
-  "summary": "MCP 批跑 14 条（Demo+adb+COM7）；P1-15=block,P3-06=block,P2-17=block,P2-01=block,P1-07=block,P1-08=block,P1-14=block,P2-09=block,P2-08=block,P2-10=block,P2-18=block,P2-03=block,P3-07=block,P2-05=block",
+  "summary": "MCP 批跑 14 条（Demo+adb+COM7）；P1-15=pass,P3-06=pass,P2-17=pass,P2-01=pass,P1-07=pass,P1-08=pass,P1-14=pass,P2-09=pass,P2-08=pass,P2-10=pass,P2-18=pass,P2-03=pass,P3-07=pass,P2-05=pass",
   "peerProofAt": "2026-12-08T04:09:40.032Z",
-  "mcpBatchAt": "2026-12-08T08:40:00.000Z"
+  "mcpBatchAt": "2026-12-08T09:05:00.000Z"
 }

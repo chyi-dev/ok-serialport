@@ -2,24 +2,24 @@
 
 ## 2026-12-08 MCP 批跑结果
 
-时间：2026-12-08T08:40:00.000Z（`rk3568_t` / `/dev/ttyS4` / COM7）
+时间：2026-12-08T09:05:00.000Z（`rk3568_t` / `/dev/ttyS4` / COM7）
 
 | 条目 | 结果 | 说明 |
 |---|---|---|
-| P1-15 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P3-06 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P2-17 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P2-01 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P1-07 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P1-08 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P1-14 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P2-09 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P2-08 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P2-10 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P2-18 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P2-03 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P3-07 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
-| P2-05 | block | apk built; adb devices empty — cannot install/run Demo+MCP batch |
+| P1-15 | pass | onSend=2；P115 fail phase=DATA |
+| P3-06 | pass | onSend=3；NAK 终态 |
+| P2-17 | pass | 恰 1 次 fail；onSend=3 |
+| P2-01 | pass | 空包 FF complete + 等待 DATA 超时；仍连接 |
+| P1-07 | pass | 双规则 A/B 均完成；全局兜底 expectedResponses=1 逐帧匹配 |
+| P1-08 | pass | 探针计数达标；remove 后不再增长 |
+| P1-14 | pass | 收 06 当数据成功；classify 抛错路径已点 |
+| P2-09 | pass | 定长2 一次粘包 → 多响应 |
+| P2-08 | pass | 定长4 跨 read 拼帧成功 |
+| P2-10 | pass | idle400 半帧失败且迟到字节未 complete |
+| P2-18 | pass | LengthField 溢出 LOST / FrameOverflowException |
+| P2-03 | pass | 20 路全部成功 |
+| P3-07 | pass | 严匹配夹垃圾可完成 |
+| P2-05 | pass | disconnect×20；fd=0；第 21 轮可一发一收 |
 
 机器可读：[\_mcp-batch-results.json](_mcp-batch-results.json)
 
