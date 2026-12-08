@@ -195,7 +195,7 @@ function render() {
       esc(RUN.summary || "") + '<br>设备 ' + esc(RUN.device || "") + ' · 口 ' + esc(RUN.port || "") + ' · 对端 ' + esc(RUN.peer || "") +
       '。映射：P0-01/03/04/06/07、P1-05/11/12/18 通过；P0-05 阻塞。详情见 docs/serial-port-device-test-results.md。' +
     "</div>" +
-    '<p class="faint">来源：SessionEngine、Reader、Writer、JniTransport、SerialPort.c，对照架构文档。</p>' +
+    '<p class="faint">来源：SessionEngine、Reader、Writer、NativeTransport、SerialPort.c，对照架构文档。</p>' +
     '<section class="stats">' +
     '<div class="stat"><b>' + cases.length + '</b><span>真机用例</span></div>' +
     '<div class="stat ' + (p0Pass === p0.length ? "ok" : "") + '"><b>' + p0Pass + "/" + p0.length + '</b><span>P0 已通过</span></div>' +

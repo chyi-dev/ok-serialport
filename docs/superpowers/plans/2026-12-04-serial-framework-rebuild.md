@@ -56,7 +56,7 @@ Create under `ok-serialport/src/main/java/com/ok/serialport/`:
 
 - `SerialClient.kt` — façade + `Builder`
 - `config/SerialConfig.kt`, `ReconnectPolicy.kt`, `ReadIdleAction.kt`, `Parity.kt`, `AckNakConfig.kt`
-- `transport/Transport.kt`, `JniTransport.kt`, `DeviceInfo.kt`
+- `transport/Transport.kt`, `NativeTransport.kt`, `DeviceInfo.kt`
 - `connection/ConnectionManager.kt`, `ConnectionState.kt`, `ConnectionListener.kt`
 - `engine/SessionEngine.kt`, `EngineCommand.kt`, `SendQueue.kt`, `Writer.kt`, `Reader.kt`, `InflightTable.kt`, `DeadlineQueue.kt`, `RequestContext.kt`, `NanoClock.kt`
 - `frame/FrameDecoder.kt`, `FrameKind.kt`, `OverflowPolicy.kt`, `ControlTokenDecoder.kt`, `RawChunkDecoder.kt`, `FixedLengthDecoder.kt`, `LengthFieldDecoder.kt`, `DelimiterDecoder.kt`

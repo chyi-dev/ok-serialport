@@ -106,7 +106,7 @@ flowchart TB
 
     subgraph IO[I/O]
         TR[Transport 接口]
-        JT[JniTransport 复用现有 JNI]
+        NT[NativeTransport 复用现有 JNI]
         RD[Reader 线程]
         WR[Writer 线程]
         CW[ConnectionWorker]
@@ -125,7 +125,7 @@ flowchart TB
     Client --> Listeners
     CM --> CW
     CW --> TR
-    TR --> JT
+        TR --> NT
     RD --> TR
     RD --> SE
     SE --> WR
@@ -166,7 +166,7 @@ com.ok.serialport.core
 │   └── AckNakConfig.kt
 ├── transport/
 │   ├── Transport.kt
-│   ├── JniTransport.kt          // 包装现有 jni/SerialPort
+│   ├── NativeTransport.kt       // 包装现有 jni/SerialPort
 │   └── DeviceInfo.kt
 ├── connection/
 │   ├── ConnectionManager.kt
