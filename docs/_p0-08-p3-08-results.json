@@ -1,0 +1,22 @@
+{
+  "at": "2026-12-08T01:02:00.357Z",
+  "device": "rk3568_t",
+  "port": "/dev/ttyS4",
+  "jvm": {
+    "command": "gradle :ok-serialport:testDebugUnitTest",
+    "status": "pass",
+    "detail": "BUILD SUCCESSFUL; local Gradle 8.7 (wrapper download timed out)"
+  },
+  "results": [
+    {
+      "id": "P0-08",
+      "status": "pass",
+      "detail": "closeMs=3703 state=开启 closedInUi=true failDelta=0 successDelta=0 fd 1->0 threadsAfter=none; silence cmd DEADBEEF01; stopped coffeemachines to reduce line noise"
+    },
+    {
+      "id": "P3-08",
+      "status": "pass",
+      "detail": "bgState=关闭 fd1=1 fdBg=1 threadsBg=SerialConnect|SerialReader|SerialWriter|SerialEngine|SerialCallback crash=false destroyPath=stack-remove#131 backMidFd=1 focusAfterDestroy=false fdAfterDestroy=0 threadsAfterDestroy=none coldFd=1 coldThreads=SerialConnect|SerialReader|SerialWriter|SerialEngine|SerialCallback coldConnect=true sendSeen=true; Quickstep BACK only pauses, used am stack remove to finish"
+    }
+  ]
+}

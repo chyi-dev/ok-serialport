@@ -24,10 +24,12 @@ import com.ok.serialport.connection.ConnectionListener
 import com.ok.serialport.demo.databinding.ActivityMainBinding
 import com.ok.serialport.error.SerialException
 import com.ok.serialport.frame.ControlTokenDecoder
+import com.ok.serialport.frame.FrameDecoder
 import com.ok.serialport.frame.RawChunkDecoder
 import com.ok.serialport.jni.SerialPortFinder
 import com.ok.serialport.listener.ResponseListener
 import com.ok.serialport.listener.TrafficListener
+import com.ok.serialport.match.MatchRule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -51,6 +53,14 @@ class MainActivity : AppCompatActivity() {
     private var devicePath: String? = "/dev/ttyS7"
     private var baudRate: Int? = 9600
     private var serialClient: SerialClient? = null
+
+    // shortcut: debug fixture knobs for P0-02 / P1-01 / P1-04 / P1-10 / MCP batch
+    private var debugSendIntervalMs: Long = 10
+    private var debugMaxPending: Int = 100
+    private var debugFrameDecoder: FrameDecoder = ControlTokenDecoder(RawChunkDecoder())
+    private var debugMatchMode: McpBatchFixtures.MatchMode = McpBatchFixtures.MatchMode.DEFAULT_1E
+    private var debugEnabled: Boolean = false
+    private lateinit var mcpFixtures: McpBatchFixtures
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -131,9 +141,20 @@ class MainActivity : AppCompatActivity() {
                 serialClient?.send(
                     waitingRequest(byteArr)
                         .expectedResponses(2)
+                        .matchRule(object : MatchRule {
+                            override fun matches(
+                                request: SerialRequest,
+                                frame: ByteArray
+                            ): Boolean {
+                                return request.payload[3].toInt() == 0x1E && frame[3].toInt() == 0x1E
+                            }
+                        })
                         .listener(object : ResponseListener {
                             override fun onResponse(response: com.ok.serialport.SerialResponse) {
-                                Log.i("Ok-Serial", "response onResponse:${ByteUtils.byteArrToHexStr(response.data)}")
+                                Log.i(
+                                    "Ok-Serial",
+                                    "response onResponse:${ByteUtils.byteArrToHexStr(response.data)}"
+                                )
                             }
 
                             override fun onFailure(requestId: String, error: SerialException) {
@@ -157,7 +178,10 @@ class MainActivity : AppCompatActivity() {
                         .listener(object : ResponseListener {
                             override fun onResponse(response: com.ok.serialport.SerialResponse) {
                                 ui { addLog("发送", ByteUtils.byteArrToHexStr(response.data)) }
-                                Log.i("Ok-Serial", "Blocking onResponse:${ByteUtils.byteArrToHexStr(response.data)}")
+                                Log.i(
+                                    "Ok-Serial",
+                                    "Blocking onResponse:${ByteUtils.byteArrToHexStr(response.data)}"
+                                )
                             }
 
                             override fun onFailure(requestId: String, error: SerialException) {
@@ -200,6 +224,93 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+
+        binding.btnDisconnect?.setOnClickListener {
+            val client = serialClient
+            if (client == null) {
+                Toast.makeText(this, "无客户端", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            try {
+                client.disconnect()
+                Log.i("Ok-Serial", "disconnect() called")
+                addLog("连接", "disconnect()")
+            } catch (error: Exception) {
+                Log.i("Ok-Serial", "disconnect failed: ${error.message}")
+                Toast.makeText(this, "disconnect: ${error.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        binding.btnInterval200?.setOnClickListener {
+            debugSendIntervalMs = 200
+            Toast.makeText(this, "下次打开使用 sendIntervalMs=200", Toast.LENGTH_SHORT).show()
+            Log.i("Ok-Serial", "debug sendIntervalMs=200")
+        }
+
+        binding.btnFakePath?.setOnClickListener {
+            devicePath = "/dev/ttyS4-not-exist"
+            baudRate = baudRate ?: 9600
+            serialClient?.close()
+            serialClient = null
+            binding.tvOpenState.text = "开启"
+            binding.viewOpenState.setBackgroundColor(Color.RED)
+            Toast.makeText(this, "路径=$devicePath，正在 connect", Toast.LENGTH_SHORT).show()
+            openSerialPort()
+        }
+
+        binding.btnQueue2Send?.setOnClickListener {
+            if (serialClient == null || serialClient?.isConnected != true) {
+                debugMaxPending = 2
+                val data = binding.etCommand.text.toString().ifBlank { "AA 55 02 1E 1F" }
+                val bytes = ByteUtils.strToByte(data) ?: return@setOnClickListener
+                // rebuild closed/unopened client with maxPending=2 then send without connect
+                serialClient?.close()
+                serialClient = SerialClient.builder()
+                    .device(devicePath ?: "/dev/ttyS4", baudRate ?: 9600)
+                    .frameDecoder(ControlTokenDecoder(RawChunkDecoder()))
+                    .sendIntervalMs(debugSendIntervalMs)
+                    .maxPendingRequests(2)
+                    .stats(true)
+                    .build()
+                serialClient?.connect()
+                serialClient?.send(
+                    SerialRequest.Builder(bytes)
+                        .expectedResponses(0)
+                        .listener(object : ResponseListener {
+                            override fun onFailure(requestId: String, error: SerialException) {
+                                ui {
+                                    addLog("响应", "未连发失败：${error.message}")
+                                    Log.i("Ok-Serial", "queue2/unconnected fail:${error.message}")
+                                }
+                            }
+                        })
+                        .build()
+                )
+                Toast.makeText(this, "已对未连接客户端 send（maxPending=2）", Toast.LENGTH_SHORT)
+                    .show()
+                return@setOnClickListener
+            }
+            debugMaxPending = 2
+            Toast.makeText(this, "已连接时请先关闭再点：下次打开 maxPending=2", Toast.LENGTH_SHORT)
+                .show()
+        }
+
+        mcpFixtures = McpBatchFixtures(
+            activity = this,
+            requireClient = { serialClient },
+            rebuildAndOpen = { decoder, matchMode, debug ->
+                debugFrameDecoder = decoder
+                debugMatchMode = matchMode
+                debugEnabled = debug
+                serialClient?.close()
+                serialClient = null
+                binding.tvOpenState.text = "开启"
+                binding.viewOpenState.setBackgroundColor(Color.RED)
+                openSerialPort()
+            },
+            addUiLog = { name, data -> addLog(name, data) }
+        )
+        mcpFixtures.bind(binding)
 
         binding.etCommand.setText("AA 55 02 1E 1F")
 
@@ -254,12 +365,27 @@ class MainActivity : AppCompatActivity() {
             return
         }
         serialClient?.close()
-        serialClient = SerialClient.builder()
+        val builder = SerialClient.builder()
             .device(devicePath!!, baudRate!!)
-            .frameDecoder(ControlTokenDecoder(RawChunkDecoder()))
-            .sendIntervalMs(10)
+            .frameDecoder(debugFrameDecoder)
+            .sendIntervalMs(debugSendIntervalMs)
+            .maxPendingRequests(debugMaxPending)
             .stats(true)
-            .build()
+            .debug(debugEnabled)
+        when (debugMatchMode) {
+            McpBatchFixtures.MatchMode.DEFAULT_1E -> builder.defaultMatchRule(object : MatchRule {
+                override fun matches(request: SerialRequest, frame: ByteArray): Boolean {
+                    return frame.size > 3 && frame[3].toInt() == 0x1E
+                }
+            })
+            McpBatchFixtures.MatchMode.MATCH_ALL -> builder.defaultMatchRule { _, _ -> true }
+            McpBatchFixtures.MatchMode.NONE -> builder.clearDefaultMatchRule()
+        }
+        serialClient = builder.build()
+        Log.i(
+            "Ok-Serial",
+            "open interval=$debugSendIntervalMs maxPending=$debugMaxPending path=$devicePath mode=$debugMatchMode"
+        )
         serialClient?.addConnectionListener(object : ConnectionListener {
             override fun onConnected(devicePath: String) {
                 ui {
@@ -306,7 +432,11 @@ class MainActivity : AppCompatActivity() {
                 override fun onFailure(requestId: String, error: SerialException) {
                     ui {
                         addLog("响应", "失败：${error.message}")
-                        Toast.makeText(this@MainActivity, "失败：${error.message}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "失败：${error.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             })
@@ -334,7 +464,11 @@ class MainActivity : AppCompatActivity() {
                 Log.i("Ok-Serial", "$label: 失败: ${error.message}")
                 ui {
                     addLog(label, "失败: ${error.message}")
-                    Toast.makeText(this@MainActivity, "$label 失败: ${error.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "$label 失败: ${error.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         }

@@ -5,6 +5,7 @@ import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class FakeTransport : Transport {
     val written = Collections.synchronizedList(mutableListOf<ByteArray>())
@@ -17,6 +18,11 @@ class FakeTransport : Transport {
     var blockWrites: Boolean = false
 
     @Volatile
+    var failWrite: Boolean = false
+
+    private val forcedEofRemaining = AtomicInteger(0)
+
+    @Volatile
     private var closed: Boolean = false
 
     private val writeLock = Object()
@@ -25,27 +31,44 @@ class FakeTransport : Transport {
         incoming.offer(bytes.copyOf())
     }
 
+    /** Next [count] reads return -1 (EOF / read error). */
+    fun forceEof(count: Int) {
+        forcedEofRemaining.set(count.coerceAtLeast(0))
+    }
+
     fun unblockWrites() {
         synchronized(writeLock) {
             blockWrites = false
-            (writeLock as Object).notifyAll()
+            writeLock.notifyAll()
         }
+    }
+
+    /** Drop unread injected bytes (e.g. after a simulated port close). */
+    fun clearIncoming() {
+        incoming.clear()
     }
 
     override fun open(config: SerialConfig): DeviceInfo {
         failOpen?.let { throw it }
         closed = false
+        clearIncoming()
+        forcedEofRemaining.set(0)
         return DeviceInfo(config.devicePath, config.baudRate)
     }
 
     override fun close() {
         closed = true
+        clearIncoming()
         incoming.offer(ByteArray(0))
         unblockWrites()
     }
 
     override fun read(buffer: ByteArray, timeoutMs: Int): Int {
         if (closed) return -1
+        if (forcedEofRemaining.get() > 0) {
+            forcedEofRemaining.decrementAndGet()
+            return -1
+        }
         val chunk = incoming.poll(timeoutMs.toLong().coerceAtLeast(1), TimeUnit.MILLISECONDS) ?: return 0
         if (closed) return -1
         if (chunk.isEmpty()) return 0
@@ -65,6 +88,7 @@ class FakeTransport : Transport {
             }
         }
         if (closed) throw IOException("closed")
+        if (failWrite) throw IOException("write failed")
         written.add(data.copyOf())
     }
 }

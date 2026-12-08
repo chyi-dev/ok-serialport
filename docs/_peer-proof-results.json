@@ -1,0 +1,29 @@
+{
+  "at": "2026-12-08T04:09:40.032Z",
+  "device": "rk3568_t",
+  "port": "/dev/ttyS4",
+  "peer": "COM7",
+  "noiseSample": 0,
+  "results": [
+    {
+      "id": "P1-04",
+      "status": "pass",
+      "detail": "onSendGapMs=202 peerHits=0 t0=12-08 12:07:19.201 t1=12-08 12:07:19.403"
+    },
+    {
+      "id": "P0-05",
+      "status": "pass",
+      "detail": "mid=1 end=3 gapMs=1567 fail=false"
+    },
+    {
+      "id": "P3-04",
+      "status": "pass",
+      "detail": "failUi=true failLog=false peerWrites=0"
+    },
+    {
+      "id": "P3-05",
+      "status": "pass",
+      "detail": "timeoutBeforeLateReply=true"
+    }
+  ]
+}

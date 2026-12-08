@@ -1,0 +1,79 @@
+{
+  "at": "2026-12-08T08:40:00.000Z",
+  "device": "rk3568_t",
+  "port": "/dev/ttyS4",
+  "peer": "COM7",
+  "results": [
+    {
+      "id": "P1-15",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P3-06",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P2-17",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P2-01",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P1-07",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P1-08",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P1-14",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P2-09",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P2-08",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P2-10",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P2-18",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P2-03",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P3-07",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    },
+    {
+      "id": "P2-05",
+      "status": "block",
+      "detail": "apk built; adb devices empty — cannot install/run Demo+MCP batch"
+    }
+  ],
+  "note": "Demo fixtures + docs/_run-mcp-batch.mjs ready. Re-run: adb install -r app/build/outputs/apk/debug/app-debug.apk && node docs/_run-mcp-batch.mjs && node docs/_patch-mcp-batch-results.mjs"
+}
