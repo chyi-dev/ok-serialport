@@ -1,0 +1,219 @@
+{
+  "meta": {
+    "caseId": "P3-01",
+    "button": "浸泡30m",
+    "runMinutes": 2,
+    "sampleEverySec": 30,
+    "startedAt": "2026-12-09T00:41:38.798Z",
+    "cmd": "AA 55 02 1E 1F",
+    "match": "A5 5A 0A 1E 00 00 01 00 00 00 00 00 28",
+    "port": "/dev/ttyS4"
+  },
+  "samples": [
+    {
+      "tag": "t0",
+      "at": "2026-12-09T00:41:58.595Z",
+      "pid": "10369",
+      "fd": 0,
+      "threads": [
+        "/system/bin/sh: syntax error: unexpected 'do'"
+      ],
+      "rssMb": 64.3984375,
+      "soak": {
+        "raw": "12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0",
+        "phase": "sample",
+        "case": "P3-01",
+        "elapsedMin": 0.01,
+        "requestsSent": 0,
+        "success": 0,
+        "failure": 0,
+        "timeout": 0,
+        "reconnects": 0,
+        "connectionLost": 0,
+        "framesDropped": 0,
+        "unmatched": 0,
+        "callbackErrors": 0,
+        "callbackSlow": 0,
+        "queueHw": 0,
+        "cbQueueHw": 1,
+        "queue": 0,
+        "inflight": 0,
+        "bytesSent": 0,
+        "bytesReceived": 0
+      }
+    },
+    {
+      "tag": "periodic",
+      "at": "2026-12-09T00:42:29.758Z",
+      "pid": "10369",
+      "fd": 0,
+      "threads": [
+        "/system/bin/sh: syntax error: unexpected 'do'"
+      ],
+      "rssMb": 62.9921875,
+      "soak": {
+        "raw": "12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0",
+        "phase": "sample",
+        "case": "P3-01",
+        "elapsedMin": 0.01,
+        "requestsSent": 0,
+        "success": 0,
+        "failure": 0,
+        "timeout": 0,
+        "reconnects": 0,
+        "connectionLost": 0,
+        "framesDropped": 0,
+        "unmatched": 0,
+        "callbackErrors": 0,
+        "callbackSlow": 0,
+        "queueHw": 0,
+        "cbQueueHw": 1,
+        "queue": 0,
+        "inflight": 0,
+        "bytesSent": 0,
+        "bytesReceived": 0
+      }
+    },
+    {
+      "tag": "periodic",
+      "at": "2026-12-09T00:43:00.958Z",
+      "pid": "10369",
+      "fd": 0,
+      "threads": [
+        "/system/bin/sh: syntax error: unexpected 'do'"
+      ],
+      "rssMb": 63.125,
+      "soak": {
+        "raw": "12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0",
+        "phase": "sample",
+        "case": "P3-01",
+        "elapsedMin": 0.01,
+        "requestsSent": 0,
+        "success": 0,
+        "failure": 0,
+        "timeout": 0,
+        "reconnects": 0,
+        "connectionLost": 0,
+        "framesDropped": 0,
+        "unmatched": 0,
+        "callbackErrors": 0,
+        "callbackSlow": 0,
+        "queueHw": 0,
+        "cbQueueHw": 1,
+        "queue": 0,
+        "inflight": 0,
+        "bytesSent": 0,
+        "bytesReceived": 0
+      }
+    },
+    {
+      "tag": "periodic",
+      "at": "2026-12-09T00:43:32.114Z",
+      "pid": "10369",
+      "fd": 0,
+      "threads": [
+        "/system/bin/sh: syntax error: unexpected 'do'"
+      ],
+      "rssMb": 66.15234375,
+      "soak": {
+        "raw": "12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0",
+        "phase": "sample",
+        "case": "P3-01",
+        "elapsedMin": 0.01,
+        "requestsSent": 0,
+        "success": 0,
+        "failure": 0,
+        "timeout": 0,
+        "reconnects": 0,
+        "connectionLost": 0,
+        "framesDropped": 0,
+        "unmatched": 0,
+        "callbackErrors": 0,
+        "callbackSlow": 0,
+        "queueHw": 0,
+        "cbQueueHw": 1,
+        "queue": 0,
+        "inflight": 0,
+        "bytesSent": 0,
+        "bytesReceived": 0
+      }
+    },
+    {
+      "tag": "periodic",
+      "at": "2026-12-09T00:43:58.682Z",
+      "pid": "10369",
+      "fd": 0,
+      "threads": [
+        "/system/bin/sh: syntax error: unexpected 'do'"
+      ],
+      "rssMb": 62.9921875,
+      "soak": {
+        "raw": "12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0",
+        "phase": "sample",
+        "case": "P3-01",
+        "elapsedMin": 0.01,
+        "requestsSent": 0,
+        "success": 0,
+        "failure": 0,
+        "timeout": 0,
+        "reconnects": 0,
+        "connectionLost": 0,
+        "framesDropped": 0,
+        "unmatched": 0,
+        "callbackErrors": 0,
+        "callbackSlow": 0,
+        "queueHw": 0,
+        "cbQueueHw": 1,
+        "queue": 0,
+        "inflight": 0,
+        "bytesSent": 0,
+        "bytesReceived": 0
+      }
+    },
+    {
+      "tag": "after_stop",
+      "at": "2026-12-09T00:44:24.696Z",
+      "pid": "10369",
+      "fd": 0,
+      "threads": [
+        "/system/bin/sh: syntax error: unexpected 'do'"
+      ],
+      "rssMb": 64.83984375,
+      "soak": {
+        "raw": "12-09 08:44:20.465 10369 10369 I Ok-Serial: SOAK: phase=done",
+        "phase": "done"
+      }
+    },
+    {
+      "tag": "after_close",
+      "at": "2026-12-09T00:44:28.324Z",
+      "pid": "10369",
+      "fd": 0,
+      "threads": [
+        "/system/bin/sh: syntax error: unexpected 'do'"
+      ],
+      "rssMb": 60.65234375,
+      "soak": {
+        "raw": "12-09 08:44:20.465 10369 10369 I Ok-Serial: SOAK: phase=done",
+        "phase": "done"
+      }
+    }
+  ],
+  "soakFinal": {
+    "raw": "12-09 08:44:20.465 10369 10369 I Ok-Serial: SOAK: phase=done",
+    "phase": "done"
+  },
+  "verdict": {
+    "case": "P3-01",
+    "status": "fail",
+    "reason": "live fd not always 1: 0,0,0,0,0; after close threads=/system/bin/sh: syntax error: unexpected 'do'",
+    "requestsSent": 0,
+    "success": 0,
+    "failure": 0,
+    "timeout": 0,
+    "rssDeltaMb": -2.34,
+    "fdFinal": 0,
+    "threadsAfterClose": "/system/bin/sh: syntax error: unexpected 'do'",
+    "runMinutes": 2
+  }
+}

@@ -1,0 +1,21 @@
+[2026-12-09T00:41:38.798Z] START case=P3-01 minutes=2 sampleEverySec=30
+[2026-12-09T00:41:51.704Z] MCP import_reply installed for AA 55 02 1E 1F
+[2026-12-09T00:41:55.788Z] clicked 浸泡30m
+[2026-12-09T00:41:59.478Z] SAMPLE tag=t0 fd=0 rssMb=64.3984375 threads=/system/bin/sh: syntax error: unexpected 'do' soak=12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0
+[2026-12-09T00:42:30.464Z] SAMPLE tag=periodic fd=0 rssMb=62.9921875 threads=/system/bin/sh: syntax error: unexpected 'do' soak=12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0
+[2026-12-09T00:43:01.616Z] SAMPLE tag=periodic fd=0 rssMb=63.125 threads=/system/bin/sh: syntax error: unexpected 'do' soak=12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0
+[2026-12-09T00:43:32.733Z] SAMPLE tag=periodic fd=0 rssMb=66.15234375 threads=/system/bin/sh: syntax error: unexpected 'do' soak=12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0
+[2026-12-09T00:43:59.344Z] SAMPLE tag=periodic fd=0 rssMb=62.9921875 threads=/system/bin/sh: syntax error: unexpected 'do' soak=12-09 08:41:54.081 10369 10369 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.01 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0
+[2026-12-09T00:43:59.349Z] stopping soak
+[2026-12-09T00:44:25.085Z] SAMPLE tag=after_stop fd=0 rssMb=64.83984375 threads=/system/bin/sh: syntax error: unexpected 'do' soak=12-09 08:44:20.465 10369 10369 I Ok-Serial: SOAK: phase=done
+[2026-12-09T00:44:28.696Z] SAMPLE tag=after_close fd=0 rssMb=60.65234375 threads=/system/bin/sh: syntax error: unexpected 'do' soak=12-09 08:44:20.465 10369 10369 I Ok-Serial: SOAK: phase=done
+[2026-12-09T00:44:28.699Z] 
+==== VERDICT ====
+case: P3-01
+status: fail
+reason: live fd not always 1: 0,0,0,0,0; after close threads=/system/bin/sh: syntax error: unexpected 'do'
+requestsSent: 0 success: 0 failure: 0 timeout: 0
+rssDeltaMb: -2.34  fdFinal: 0  threadsAfterClose: /system/bin/sh: syntax error: unexpected 'do'
+=================
+[2026-12-09T00:44:28.701Z] wrote docs\soak-logs\P3-01_20261209-004138Z.log
+[2026-12-09T00:44:28.701Z] wrote docs\soak-logs\P3-01_20261209-004138Z.json

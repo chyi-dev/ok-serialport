@@ -1,0 +1,20 @@
+[2026-12-09T00:51:09.647Z] START case=P3-01 minutes=2 sampleEverySec=30 peer=device-auto-reply
+[2026-12-09T00:51:28.461Z] clicked 浸泡30m
+[2026-12-09T00:51:29.104Z] soak armed after 0ms phase=sample connected=true sent=0
+[2026-12-09T00:51:36.214Z] SAMPLE tag=t0 fd=1 rssMb=64.111328125 threads=SerialConnect,SerialReader,SerialWriter,SerialEngine,SerialCallback soak=12-09 08:51:26.764 16363 16363 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.00 requestsSent=0 success=0 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=0 callbackErrors=0 callbackSlow=0 queueHw=0 cbQueueHw=1 queue=0 inflight=0 bytesSent=0 bytesReceived=0 connected=true
+[2026-12-09T00:52:12.523Z] SAMPLE tag=periodic fd=1 rssMb=64.439453125 threads=SerialConnect,SerialReader,SerialWriter,SerialEngine,SerialCallback soak=12-09 08:51:56.517 16363 16363 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=0.50 requestsSent=136 success=136 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=2 callbackErrors=0 callbackSlow=1 queueHw=1 cbQueueHw=8 queue=0 inflight=0 bytesSent=680 bytesReceived=3536 connected=true
+[2026-12-09T00:52:48.751Z] SAMPLE tag=periodic fd=1 rssMb=67.21484375 threads=SerialConnect,SerialReader,SerialWriter,SerialEngine,SerialCallback soak=12-09 08:52:26.518 16363 16363 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=1.00 requestsSent=273 success=273 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=13 callbackErrors=0 callbackSlow=1 queueHw=1 cbQueueHw=8 queue=1 inflight=0 bytesSent=1365 bytesReceived=7098 connected=true
+[2026-12-09T00:53:25.680Z] SAMPLE tag=periodic fd=1 rssMb=62.21484375 threads=SerialConnect,SerialReader,SerialWriter,SerialEngine,SerialCallback soak=12-09 08:52:56.553 16363 16363 I Ok-Serial: SOAK: phase=sample case=P3-01 elapsedMin=1.50 requestsSent=411 success=411 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=26 callbackErrors=0 callbackSlow=1 queueHw=1 cbQueueHw=8 queue=0 inflight=0 bytesSent=2055 bytesReceived=10686 connected=true
+[2026-12-09T00:53:30.129Z] stopping soak
+[2026-12-09T00:53:58.090Z] SAMPLE tag=after_stop fd=0 rssMb=62.576171875 threads=none soak=12-09 08:53:51.482 16363 16363 I Ok-Serial: SOAK: phase=done case=P3-01 elapsedMin=2.42 requestsSent=618 success=618 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=33 callbackErrors=0 callbackSlow=1 queueHw=1 cbQueueHw=8 queue=0 inflight=0 bytesSent=3090 bytesReceived=16068 connected=false
+[2026-12-09T00:54:03.724Z] SAMPLE tag=after_close fd=0 rssMb=60.9736328125 threads=none soak=12-09 08:53:51.482 16363 16363 I Ok-Serial: SOAK: phase=done case=P3-01 elapsedMin=2.42 requestsSent=618 success=618 failure=0 timeout=0 reconnects=0 connectionLost=0 framesDropped=0 unmatched=33 callbackErrors=0 callbackSlow=1 queueHw=1 cbQueueHw=8 queue=0 inflight=0 bytesSent=3090 bytesReceived=16068 connected=false
+[2026-12-09T00:54:03.896Z] 
+==== VERDICT ====
+case: P3-01
+status: pass
+reason: all checks ok
+requestsSent: 618 success: 618 failure: 0 timeout: 0
+rssDeltaMb: -3.47  fdFinal: 0  threadsAfterClose: none
+=================
+[2026-12-09T00:54:03.897Z] wrote docs\soak-logs\P3-01_20261209-005109Z.log
+[2026-12-09T00:54:03.898Z] wrote docs\soak-logs\P3-01_20261209-005109Z.json

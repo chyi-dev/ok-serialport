@@ -446,6 +446,12 @@
             <TextView android:id="@+id/btn_raw_reopen" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_margin="2dp" android:layout_weight="1" android:background="@drawable/bg_ripple" android:gravity="center" android:padding="8dp" android:text="RawChunk再开" android:textColor="@color/white" android:textSize="10sp" />
             <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
         </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:id="@+id/btn_soak_30m" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_margin="2dp" android:layout_weight="1" android:background="@drawable/bg_ripple" android:gravity="center" android:padding="8dp" android:text="浸泡30m" android:textColor="@color/white" android:textSize="10sp" />
+            <TextView android:id="@+id/btn_soak_4h" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_margin="2dp" android:layout_weight="1" android:background="@drawable/bg_ripple" android:gravity="center" android:padding="8dp" android:text="浸泡4h" android:textColor="@color/white" android:textSize="10sp" />
+            <TextView android:id="@+id/btn_soak_24h" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_margin="2dp" android:layout_weight="1" android:background="@drawable/bg_ripple" android:gravity="center" android:padding="8dp" android:text="浸泡24h" android:textColor="@color/white" android:textSize="10sp" />
+            <TextView android:id="@+id/btn_soak_stop" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_margin="2dp" android:layout_weight="1" android:background="@drawable/bg_ripple" android:gravity="center" android:padding="8dp" android:text="停止浸泡" android:textColor="@color/white" android:textSize="10sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <View

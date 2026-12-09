@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private var debugMatchMode: McpBatchFixtures.MatchMode = McpBatchFixtures.MatchMode.DEFAULT_1E
     private var debugEnabled: Boolean = false
     private lateinit var mcpFixtures: McpBatchFixtures
+    private lateinit var soakFixtures: SoakFixtures
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -312,27 +313,48 @@ class MainActivity : AppCompatActivity() {
         )
         mcpFixtures.bind(binding)
 
+        soakFixtures = SoakFixtures(
+            activity = this,
+            scope = lifecycleScope,
+            requireClient = { serialClient },
+            prepareSoakClient = {
+                debugSendIntervalMs = 0
+                debugMaxPending = 4
+                debugFrameDecoder = ControlTokenDecoder(RawChunkDecoder())
+                debugMatchMode = McpBatchFixtures.MatchMode.DEFAULT_1E
+                debugEnabled = false
+                // prefer script-selected path; fall back to ttyS4
+                if (devicePath.isNullOrBlank() || devicePath == "/dev/ttyS7") {
+                    devicePath = "/dev/ttyS4"
+                }
+                if (baudRate == null) baudRate = 9600
+                serialClient?.close()
+                serialClient = null
+                binding.tvOpenState.text = "开启"
+                binding.viewOpenState.setBackgroundColor(Color.RED)
+                Log.i("Ok-Serial", "SOAK: prepare path=$devicePath baud=$baudRate")
+                openSerialPort()
+            },
+            closeClient = {
+                serialClient?.close()
+                serialClient = null
+                binding.tvOpenState.text = "开启"
+                binding.viewOpenState.setBackgroundColor(Color.RED)
+            },
+            addUiLog = { name, data -> addLog(name, data) }
+        )
+        soakFixtures.bind(binding)
+
         binding.etCommand.setText("AA 55 02 1E 1F")
 
         binding.btnPerformanceStats.setOnClickListener {
             val stats = serialClient?.stats()
             stats?.let {
-                binding.tvPerformanceStats.text =
-                    "发送请求数:${it.requestsSent} " +
-                            "成功数:${it.successCount} " +
-                            "失败数:${it.failureCount} " +
-                            "超时数:${it.timeoutCount} " +
-                            "平均响应时间:${it.avgResponseMs} " +
-                            "总发送字节数:${it.bytesSent} " +
-                            "总接收字节数:${it.bytesReceived} " +
-                            "最大响应时间:${it.maxResponseMs} " +
-                            "最小响应时间:${it.minResponseMs} " +
-                            "当前待发送队列大小:${it.currentQueueSize} " +
-                            "当前运行中请求数:${it.currentInflight} " +
-                            "统计开始时间:${TimeUtils.millis2String(it.startedAtMillis)} " +
-                            "最后更新时间:${TimeUtils.millis2String(it.snapshotAtMillis)} "
-
+                binding.tvPerformanceStats.text = SoakFixtures.formatStats(it) +
+                    " 开始:${TimeUtils.millis2String(it.startedAtMillis)}" +
+                    " 更新:${TimeUtils.millis2String(it.snapshotAtMillis)}"
                 XLog.i(binding.tvPerformanceStats.text.toString())
+                Log.i("Ok-Serial", "SOAK: phase=stats_ui ${SoakFixtures.formatStats(it)}")
             }
         }
     }
@@ -420,6 +442,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::soakFixtures.isInitialized) {
+            soakFixtures.stopSoak(userRequested = true)
+        }
         serialClient?.close()
         serialClient = null
         super.onDestroy()

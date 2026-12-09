@@ -1,5 +1,9 @@
 # 现有条件下真机测试结果
 
+## P3 浸泡自动跑
+
+见 [soak-run.md](soak-run.md)。命令：`node docs/_run-soak.mjs --case P3-01|P3-02|P3-03`；日志在 `docs/soak-logs/`，看文末 VERDICT。
+
 ## 2026-12-08 MCP 批跑结果
 
 时间：2026-12-08T09:05:00.000Z（`rk3568_t` / `/dev/ttyS4` / COM7）
