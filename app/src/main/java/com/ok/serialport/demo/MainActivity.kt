@@ -234,10 +234,10 @@ class MainActivity : AppCompatActivity() {
             }
             try {
                 client.disconnect()
-                Log.i("Ok-Serial", "disconnect() called")
+                XLog.i("Ok-Serial", "disconnect() called")
                 addLog("连接", "disconnect()")
             } catch (error: Exception) {
-                Log.i("Ok-Serial", "disconnect failed: ${error.message}")
+                XLog.i("Ok-Serial", "disconnect failed: ${error.message}")
                 Toast.makeText(this, "disconnect: ${error.message}", Toast.LENGTH_LONG).show()
             }
         }
@@ -245,7 +245,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnInterval200?.setOnClickListener {
             debugSendIntervalMs = 200
             Toast.makeText(this, "下次打开使用 sendIntervalMs=200", Toast.LENGTH_SHORT).show()
-            Log.i("Ok-Serial", "debug sendIntervalMs=200")
+            XLog.i("Ok-Serial", "debug sendIntervalMs=200")
         }
 
         binding.btnFakePath?.setOnClickListener {
@@ -281,7 +281,7 @@ class MainActivity : AppCompatActivity() {
                             override fun onFailure(requestId: String, error: SerialException) {
                                 ui {
                                     addLog("响应", "未连发失败：${error.message}")
-                                    Log.i("Ok-Serial", "queue2/unconnected fail:${error.message}")
+                                    XLog.i("Ok-Serial", "queue2/unconnected fail:${error.message}")
                                 }
                             }
                         })
@@ -332,7 +332,7 @@ class MainActivity : AppCompatActivity() {
                 serialClient = null
                 binding.tvOpenState.text = "开启"
                 binding.viewOpenState.setBackgroundColor(Color.RED)
-                Log.i("Ok-Serial", "SOAK: prepare path=$devicePath baud=$baudRate")
+                XLog.i("Ok-Serial", "SOAK: prepare path=$devicePath baud=$baudRate")
                 openSerialPort()
             },
             closeClient = {
@@ -354,7 +354,7 @@ class MainActivity : AppCompatActivity() {
                     " 开始:${TimeUtils.millis2String(it.startedAtMillis)}" +
                     " 更新:${TimeUtils.millis2String(it.snapshotAtMillis)}"
                 XLog.i(binding.tvPerformanceStats.text.toString())
-                Log.i("Ok-Serial", "SOAK: phase=stats_ui ${SoakFixtures.formatStats(it)}")
+                XLog.i("Ok-Serial", "SOAK: phase=stats_ui ${SoakFixtures.formatStats(it)}")
             }
         }
     }
@@ -404,7 +404,7 @@ class MainActivity : AppCompatActivity() {
             McpBatchFixtures.MatchMode.NONE -> builder.clearDefaultMatchRule()
         }
         serialClient = builder.build()
-        Log.i(
+        XLog.i(
             "Ok-Serial",
             "open interval=$debugSendIntervalMs maxPending=$debugMaxPending path=$devicePath mode=$debugMatchMode"
         )
@@ -414,7 +414,7 @@ class MainActivity : AppCompatActivity() {
                     binding.tvOpenState.text = "关闭"
                     binding.viewOpenState.setBackgroundColor(Color.GREEN)
                 }
-                Log.i("Ok-Serial", "${devicePath}连接成功")
+                XLog.i("Ok-Serial", "${devicePath}连接成功")
             }
 
             override fun onDisconnected(reason: String, error: Throwable?) {
@@ -422,7 +422,7 @@ class MainActivity : AppCompatActivity() {
                     binding.tvOpenState.text = "开启"
                     binding.viewOpenState.setBackgroundColor(Color.RED)
                 }
-                Log.i("Ok-Serial", "${devicePath}连接失败：$reason $error")
+                XLog.i("Ok-Serial", "${devicePath}连接失败：$reason $error")
             }
         })
         serialClient?.addTrafficListener(object : TrafficListener {
@@ -481,12 +481,12 @@ class MainActivity : AppCompatActivity() {
         return object : ResponseListener {
             override fun onResponse(response: com.ok.serialport.SerialResponse) {
                 val text = ByteUtils.byteArrToHexStr(response.data)
-                Log.i("Ok-Serial", "$label: ${text}")
+                XLog.i("Ok-Serial", "$label: ${text}")
                 ui { addLog(label, text) }
             }
 
             override fun onFailure(requestId: String, error: SerialException) {
-                Log.i("Ok-Serial", "$label: 失败: ${error.message}")
+                XLog.i("Ok-Serial", "$label: 失败: ${error.message}")
                 ui {
                     addLog(label, "失败: ${error.message}")
                     Toast.makeText(

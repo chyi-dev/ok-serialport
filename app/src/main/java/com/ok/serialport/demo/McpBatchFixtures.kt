@@ -2,6 +2,7 @@ package com.ok.serialport.demo
 
 import android.util.Log
 import android.widget.Toast
+import com.elvishew.xlog.XLog
 import com.ok.serialport.SerialClient
 import com.ok.serialport.SerialRequest
 import com.ok.serialport.SerialResponse
@@ -125,7 +126,7 @@ internal class McpBatchFixtures(
     }
 
     private fun log(tag: String, detail: String) {
-        Log.i("Ok-Serial", "$tag: $detail")
+        XLog.i("Ok-Serial", "$tag: $detail")
         addUiLog(tag, detail)
     }
 

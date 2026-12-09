@@ -2,6 +2,7 @@ package com.ok.serialport.demo
 
 import android.util.Log
 import android.widget.Toast
+import com.elvishew.xlog.XLog
 import com.ok.serialport.SerialClient
 import com.ok.serialport.SerialRequest
 import com.ok.serialport.error.SerialException
@@ -161,7 +162,7 @@ internal class SoakFixtures(
     }
 
     private fun logSoak(detail: String) {
-        Log.i("Ok-Serial", "SOAK: $detail")
+        XLog.i("Ok-Serial", "SOAK: $detail")
         addUiLog("SOAK", detail)
     }
 
