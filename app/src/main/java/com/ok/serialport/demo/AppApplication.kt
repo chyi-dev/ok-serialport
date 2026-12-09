@@ -13,6 +13,7 @@ import com.elvishew.xlog.printer.file.backup.NeverBackupStrategy
 import com.elvishew.xlog.printer.file.clean.FileLastModifiedCleanStrategy
 import com.elvishew.xlog.printer.file.naming.FileNameGenerator
 import me.jessyan.autosize.AutoSizeConfig
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -59,6 +60,11 @@ class AppApplication : Application() {
             .tag("ok-demo") // 指定 TAG，默认为 "X-LOG"
             .build()
 
+        val logDir = File(Constant.LOG_PATH)
+        if (!logDir.exists()) {
+            logDir.mkdirs()
+        }
+
         val androidPrinter: Printer = AndroidPrinter(true) // 通过 android.util.Log 打印日志的打印器
         val filePrinter: Printer = FilePrinter.Builder(Constant.LOG_PATH) // 指定保存日志文件的路径
             .flattener(PatternFlattener("{m}")) // 自定义日志格式
@@ -67,20 +73,7 @@ class AppApplication : Application() {
             .cleanStrategy(FileLastModifiedCleanStrategy((1000 * 60 * 60 * 24 * 7).toLong())) // 指定日志文件清除策略，默认为 NeverCleanStrategy()
             .build()
 
-        if (!BuildConfig.DEBUG) {
-            XLog.init( // 初始化 XLog
-                config,  // 指定日志配置，如果不指定，会默认使用 new LogConfiguration.Builder().build()
-                androidPrinter,  // 添加任意多的打印器。如果没有添加任何打印器，会默认使用 AndroidPrinter(Android)/ConsolePrinter(java)
-                filePrinter
-            )
-        } else {
-            XLog.init(
-                // 初始化 XLog
-                config,  // 指定日志配置，如果不指定，会默认使用 new LogConfiguration.Builder().build()
-                androidPrinter,  // 添加任意多的打印器。如果没有添加任何打印器，会默认使用 AndroidPrinter(Android)/ConsolePrinter(java)
-                filePrinter
-            )
-        }
+        XLog.init(config, androidPrinter, filePrinter)
     }
 }
 
