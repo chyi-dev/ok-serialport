@@ -1,7 +1,6 @@
 package com.ok.serialport.log
 
 import android.util.Log
-import com.ok.serialport.utils.ByteUtils
 
 /**
  * 调试日志钩子，在引擎线程调用。
@@ -20,9 +19,14 @@ class LogcatSerialLogger : SerialLogger {
             LogLevel.WARN -> Log.WARN
             LogLevel.ERROR -> Log.ERROR
         }
-        val hex = event.bytes?.let { " " + ByteUtils.byteArrToHexStr(it) }.orEmpty()
+        val hex = event.bytes?.let { " " + byteArrToHexStr(it) }.orEmpty()
         val id = event.requestId?.let { " id=$it" }.orEmpty()
         Log.println(priority, TAG, "${event.category} ${event.message}$id$hex")
+    }
+
+    private fun byteArrToHexStr(byteArray: ByteArray, isUpperCase: Boolean = true): String {
+        val format = if (isUpperCase) "%02X" else "%02x"
+        return byteArray.joinToString(" ") { format.format(it) }
     }
 
     private companion object {

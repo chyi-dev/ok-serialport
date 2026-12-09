@@ -1,17 +1,5 @@
 package com.ok.serialport.engine
 
-/** 截止时间种类。 */
-enum class DeadlineKind {
-    RESPONSE, ACK, DATA, RETRY, RECONNECT, SEND_INTERVAL
-}
-
-/** 已到期的一条截止记录。 */
-class ExpiredDeadline(
-    val handle: Long,
-    val requestId: String,
-    val kind: DeadlineKind
-)
-
 /**
  * 引擎用的截止时间队列。
  * 通过 handle 取消旧截止，避免重试或刷新后重复触发。
@@ -64,3 +52,15 @@ class DeadlineQueue {
         val kind: DeadlineKind
     )
 }
+
+/** 截止时间种类。 */
+enum class DeadlineKind {
+    RESPONSE, ACK, DATA, RETRY, RECONNECT, SEND_INTERVAL
+}
+
+/** 已到期的一条截止记录。 */
+class ExpiredDeadline(
+    val handle: Long,
+    val requestId: String,
+    val kind: DeadlineKind
+)

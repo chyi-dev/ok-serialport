@@ -9,7 +9,6 @@ class SendQueue(private val maxPending: Int) {
     private var admittedCount = 0
 
     val size: Int get() = queue.size
-    val admitted: Int get() = admittedCount
 
     fun offer(ctx: RequestContext): Boolean {
         if (admittedCount >= maxPending) return false
