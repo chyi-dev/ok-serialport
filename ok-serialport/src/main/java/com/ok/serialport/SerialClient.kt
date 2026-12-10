@@ -60,9 +60,11 @@ class SerialClient private constructor(
     val state: ConnectionState
         get() = engine.state()
 
+    /** 是否已连接，即 [state] 为 [ConnectionState.CONNECTED]。 */
     val isConnected: Boolean
         get() = state == ConnectionState.CONNECTED
 
+    /** 构建时指定的设备路径。 */
     val devicePath: String
         get() = config.devicePath
 
@@ -198,43 +200,51 @@ class SerialClient private constructor(
         }
     }
 
+    /** 注册连接状态监听，回调在回调线程。返回的句柄用于取消注册。 */
     fun addConnectionListener(listener: ConnectionListener): ListenerHandle {
         ensureOpen()
         engine.offer(EngineCommand.AddConnectionListener(listener))
         return ListenerHandle { engine.offer(EngineCommand.RemoveConnectionListener(listener)) }
     }
 
+    /** 注册全局收发监听，回调在回调线程。返回的句柄用于取消注册。 */
     fun addTrafficListener(listener: TrafficListener): ListenerHandle {
         ensureOpen()
         engine.offer(EngineCommand.AddTrafficListener(listener))
         return ListenerHandle { engine.offer(EngineCommand.RemoveTrafficListener(listener)) }
     }
 
+    /** 注册被动数据监听，帧需通过 [filter]。返回的句柄用于取消注册。 */
     fun addDataListener(filter: FrameFilter, listener: DataListener): ListenerHandle {
         ensureOpen()
         engine.offer(EngineCommand.AddDataListener(filter, listener))
         return ListenerHandle { engine.offer(EngineCommand.RemoveDataListener(listener)) }
     }
 
+    /** 注册未被在途请求匹配的帧监听。返回的句柄用于取消注册。 */
     fun addUnmatchedListener(listener: UnmatchedFrameListener): ListenerHandle {
         ensureOpen()
         engine.offer(EngineCommand.AddUnmatchedListener(listener))
         return ListenerHandle { engine.offer(EngineCommand.RemoveUnmatchedListener(listener)) }
     }
 
+    /** 当前统计快照；未开启统计时为全零。 */
     fun stats(): SerialStats = engine.stats()
 
+    /** 清零统计计数。 */
     fun resetStats() {
         ensureOpen()
         engine.offer(EngineCommand.ResetStats)
     }
 
+    /** 测试用：把引擎时钟推到 [toNanos] 并同步等待引擎处理。 */
     internal fun advanceClock(toNanos: Long) {
         val done = OneShot<Unit>()
         engine.offer(EngineCommand.AdvanceClock(toNanos, done))
         done.await(2, TimeUnit.SECONDS)
     }
 
+    /** 入队发送；队列满时立即失败，并在回调线程通知 [SerialRequest.listener]。 */
     private fun submit(request: SerialRequest): RequestContext {
         val ctx = RequestContext(request)
         if (!engine.offer(EngineCommand.Send(ctx))) {
@@ -247,6 +257,7 @@ class SerialClient private constructor(
         return ctx
     }
 
+    /** 挂起到请求终态；协程取消会 [cancel]。队列满时立即失败。 */
     private suspend fun awaitResponses(request: SerialRequest): List<SerialResponse> {
         ensureOpen()
         validate(request)
@@ -268,10 +279,12 @@ class SerialClient private constructor(
         }
     }
 
+    /** 已永久关闭时抛 [ClosedException]。 */
     private fun ensureOpen() {
         if (engine.isPermanentlyClosed()) throw ClosedException()
     }
 
+    /** 校验帧长、ACK 与匹配规则，不合法抛 [ConfigurationException]。 */
     private fun validate(request: SerialRequest) {
         val id = request.requestId
         if (request.payload.size > config.maxFrameSize) {
@@ -295,15 +308,18 @@ class SerialClient private constructor(
         }
     }
 
+    /** 非 [SerialException] 一律包成 [ClosedException]。 */
     private fun unwrap(error: Throwable, requestId: String): SerialException {
         return error as? SerialException ?: ClosedException(requestId, error.message ?: "failed")
     }
 
     companion object {
+        /** 新建尚未 [Builder.build] 的构建器。 */
         @JvmStatic
         fun builder(): Builder = Builder()
     }
 
+    /** 构建 [SerialClient]。设备路径、波特率和帧解码器必填，校验失败抛 [ConfigurationException]。 */
     class Builder {
         private var devicePath: String? = null
         private var baudRate: Int? = null
@@ -332,62 +348,88 @@ class SerialClient private constructor(
         private var transport: Transport? = null
         private var clock: NanoClock = SystemNanoClock
 
+        /** 设备路径与波特率。路径不能为空白，波特率必须大于 0。 */
         fun device(path: String, baudRate: Int): Builder = apply {
             devicePath = path
             this.baudRate = baudRate
         }
 
+        /** 数据位，必须在 5..8，默认 8。 */
         fun dataBits(bits: Int): Builder = apply { dataBits = bits }
 
+        /** 停止位，只能是 1 或 2，默认 1。 */
         fun stopBits(bits: Int): Builder = apply { stopBits = bits }
 
+        /** 校验位，默认 [Parity.NONE]。 */
         fun parity(parity: Parity): Builder = apply { this.parity = parity }
 
+        /** open 额外 flags，默认 0。 */
         fun flags(flags: Int): Builder = apply { this.flags = flags }
 
+        /** 帧解码器，[build] 时必填。 */
         fun frameDecoder(decoder: FrameDecoder): Builder = apply { frameDecoder = decoder }
 
+        /** 追加帧适配器。ACK 可由此提供控制字，而不要求解码器实现 [ControlTokenAware]。 */
         fun addFrameAdapter(adapter: FrameAdapter): Builder = apply { frameAdapters.add(adapter) }
 
+        /** 断线后的自动重连策略，默认最多 3 次。 */
         fun reconnectPolicy(policy: ReconnectPolicy): Builder = apply { reconnectPolicy = policy }
 
+        /** 请求未指定匹配规则时使用的默认规则。 */
         fun defaultMatchRule(rule: MatchRule): Builder = apply { defaultMatchRule = rule }
 
+        /** 去掉 [defaultMatchRule]。 */
         fun clearDefaultMatchRule(): Builder = apply { defaultMatchRule = null }
 
+        /** 请求未单独指定时使用的默认 ACK/NAK；传 null 表示关闭。 */
         fun defaultAckNak(config: AckNakConfig?): Builder = apply { defaultAckNak = config }
 
+        /** 同时处于 ACK 等待的请求上限，必须 >= 1，默认 1。 */
         fun ackConcurrency(count: Int): Builder = apply { ackConcurrency = count }
 
+        /** 相邻写出的最小间隔（毫秒），必须 >= 0，默认 0。 */
         fun sendIntervalMs(ms: Long): Builder = apply { sendIntervalMs = ms }
 
+        /** 待发送队列上限，必须 >= 1，默认 100。满了发送会立即失败。 */
         fun maxPendingRequests(count: Int): Builder = apply { maxPendingRequests = count }
 
+        /** 连续 IO 错误达到该次数后判定断线，必须 >= 1，默认 10。 */
         fun ioErrorThreshold(count: Int): Builder = apply { ioErrorThreshold = count }
 
+        /** 读空闲超时及动作。超时必须 >= 0，默认 0 且 [ReadIdleAction.IGNORE]。 */
         fun readIdleTimeout(ms: Long, action: ReadIdleAction = ReadIdleAction.IGNORE): Builder = apply {
             readIdleTimeoutMs = ms
             readIdleAction = action
         }
 
+        /** 读空闲动作为 [ReadIdleAction.PROBE] 时调用的探测。 */
         fun readIdleProbe(probe: () -> Boolean): Builder = apply { readIdleProbe = probe }
 
+        /** 单帧最大字节数，必须 > 0，默认 64KiB。超出的请求在发送前被拒绝。 */
         fun maxFrameSize(bytes: Int): Builder = apply { maxFrameSize = bytes }
 
+        /** 为 true 时回调投到主线程。不能与 [callbackExecutor] 同时设置。 */
         fun callbacksOnMainThread(enabled: Boolean): Builder = apply { callbacksOnMainThread = enabled }
 
+        /** 自定义回调执行器。不能与 [callbacksOnMainThread] 同时设置。 */
         fun callbackExecutor(executor: Executor): Builder = apply { callbackExecutor = executor }
 
+        /** 为 true 且未设 [logger] 时，调试日志输出到 Logcat。 */
         fun debug(enabled: Boolean): Builder = apply { debug = enabled }
 
+        /** 是否累计统计，默认关闭；关闭时 [SerialClient.stats] 返回全零。 */
         fun stats(enabled: Boolean): Builder = apply { statsEnabled = enabled }
 
+        /** 调试日志输出。设置后不再改用默认 Logcat。 */
         fun logger(logger: SerialLogger): Builder = apply { this.logger = logger }
 
+        /** 测试注入传输层，默认使用 [NativeTransport]。 */
         internal fun transport(transport: Transport): Builder = apply { this.transport = transport }
 
+        /** 测试注入时钟，默认 [SystemNanoClock]。 */
         internal fun clock(clock: NanoClock): Builder = apply { this.clock = clock }
 
+        /** 校验配置、启动引擎并返回客户端。失败抛 [ConfigurationException]。 */
         fun build(): SerialClient {
             val path = devicePath ?: throw ConfigurationException("device path is required")
             val baud = baudRate ?: throw ConfigurationException("baud rate is required")

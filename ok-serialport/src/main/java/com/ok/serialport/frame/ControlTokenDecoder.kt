@@ -2,7 +2,7 @@ package com.ok.serialport.frame
 
 /**
  * 在内层数据解码器前插入 ACK/NAK 控制 token 识别。
- *
+ * 主要用于ack和nak无法独立拆包成单独帧的场景
  * 同一次 [feed] 内 token 集快照固定，保证同块中 ACK 与其后数据的顺序。
  * [disarm] 时把残留控制字节交给内层，避免请求已离开 ACK 等待后半 token 卡住。
  */
