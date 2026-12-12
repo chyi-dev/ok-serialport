@@ -23,7 +23,6 @@ import com.ok.serialport.config.AckNakConfig
 import com.ok.serialport.connection.ConnectionListener
 import com.ok.serialport.demo.databinding.ActivityMainBinding
 import com.ok.serialport.error.SerialException
-import com.ok.serialport.frame.ControlTokenDecoder
 import com.ok.serialport.frame.FrameDecoder
 import com.ok.serialport.frame.RawChunkDecoder
 import com.ok.serialport.jni.SerialPortFinder
@@ -57,7 +56,7 @@ class MainActivity : AppCompatActivity() {
     // shortcut: debug fixture knobs for P0-02 / P1-01 / P1-04 / P1-10 / MCP batch
     private var debugSendIntervalMs: Long = 10
     private var debugMaxPending: Int = 100
-    private var debugFrameDecoder: FrameDecoder = ControlTokenDecoder(RawChunkDecoder())
+    private var debugFrameDecoder: FrameDecoder = RawChunkDecoder()
     private var debugMatchMode: McpBatchFixtures.MatchMode = McpBatchFixtures.MatchMode.DEFAULT_1E
     private var debugEnabled: Boolean = false
     private lateinit var mcpFixtures: McpBatchFixtures
@@ -268,7 +267,7 @@ class MainActivity : AppCompatActivity() {
                 serialClient?.close()
                 serialClient = SerialClient.builder()
                     .device(devicePath ?: "/dev/ttyS4", baudRate ?: 9600)
-                    .frameDecoder(ControlTokenDecoder(RawChunkDecoder()))
+                    .frameDecoder(RawChunkDecoder())
                     .sendIntervalMs(debugSendIntervalMs)
                     .maxPendingRequests(2)
                     .stats(true)
@@ -320,7 +319,7 @@ class MainActivity : AppCompatActivity() {
             prepareSoakClient = {
                 debugSendIntervalMs = 0
                 debugMaxPending = 4
-                debugFrameDecoder = ControlTokenDecoder(RawChunkDecoder())
+                debugFrameDecoder = RawChunkDecoder()
                 debugMatchMode = McpBatchFixtures.MatchMode.DEFAULT_1E
                 debugEnabled = false
                 // prefer script-selected path; fall back to ttyS4

@@ -13,7 +13,6 @@ import com.ok.serialport.error.NakException
 import com.ok.serialport.error.RequestTimeoutException
 import com.ok.serialport.error.SerialException
 import com.ok.serialport.error.TimeoutPhase
-import com.ok.serialport.frame.ControlTokenDecoder
 import com.ok.serialport.frame.FixedLengthDecoder
 import com.ok.serialport.frame.FrameDecoder
 import com.ok.serialport.listener.DataListener
@@ -52,7 +51,7 @@ class GapEngineTest {
 
     @Test
     fun ackDeadlineTotalTimeoutSkipsRemainingAckRetries() {
-        val opened = open(ControlTokenDecoder(FixedLengthDecoder(1)), rule = null)
+        val opened = open(FixedLengthDecoder(1), rule = null)
         val error = AtomicReference<SerialException>()
         val latch = CountDownLatch(1)
         opened.send(
@@ -81,7 +80,7 @@ class GapEngineTest {
 
     @Test
     fun ackDeadlineAckTimeoutRetransmitsThenFails() {
-        val opened = open(ControlTokenDecoder(FixedLengthDecoder(1)), rule = null)
+        val opened = open(FixedLengthDecoder(1), rule = null)
         val error = AtomicReference<SerialException>()
         val latch = CountDownLatch(1)
         opened.send(
@@ -182,7 +181,7 @@ class GapEngineTest {
 
     @Test
     fun retrySplitNakUsesAckRetryOnly() {
-        val opened = open(ControlTokenDecoder(FixedLengthDecoder(1)), rule = null)
+        val opened = open(FixedLengthDecoder(1), rule = null)
         val error = AtomicReference<SerialException>()
         val latch = CountDownLatch(1)
         opened.send(
@@ -215,7 +214,7 @@ class GapEngineTest {
 
     @Test
     fun multiAckDropWhenConcurrencyAboveOneWithoutHandler() {
-        val opened = open(ControlTokenDecoder(FixedLengthDecoder(1)), rule = null) {
+        val opened = open(FixedLengthDecoder(1), rule = null) {
             ackConcurrency(2)
         }
         val failA = AtomicReference<SerialException>()

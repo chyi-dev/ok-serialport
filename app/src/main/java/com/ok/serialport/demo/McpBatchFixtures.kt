@@ -12,7 +12,6 @@ import com.ok.serialport.ack.NakAction
 import com.ok.serialport.config.AckNakConfig
 import com.ok.serialport.error.RequestTimeoutException
 import com.ok.serialport.error.SerialException
-import com.ok.serialport.frame.ControlTokenDecoder
 import com.ok.serialport.frame.FixedLengthDecoder
 import com.ok.serialport.frame.Frame
 import com.ok.serialport.frame.FrameDecoder
@@ -111,7 +110,7 @@ internal class McpBatchFixtures(
             waitIdleMs = null
             waitTimeoutMs = 5000L
             waitRetry = 0
-            rebuildAndOpen(ControlTokenDecoder(RawChunkDecoder()), MatchMode.DEFAULT_1E, false)
+            rebuildAndOpen(RawChunkDecoder(), MatchMode.DEFAULT_1E, false)
             log("RAW", "mode=rawChunk")
         }
     }
@@ -183,7 +182,7 @@ internal class McpBatchFixtures(
     }
 
     private fun runP107Global() {
-        rebuildAndOpen(ControlTokenDecoder(RawChunkDecoder()), MatchMode.MATCH_ALL, true)
+        rebuildAndOpen(RawChunkDecoder(), MatchMode.MATCH_ALL, true)
         activity.window.decorView.postDelayed({
             val c = clientOrToast() ?: return@postDelayed
             c.send(

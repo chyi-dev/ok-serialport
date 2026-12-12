@@ -12,7 +12,6 @@ import com.ok.serialport.error.QueueFullException
 import com.ok.serialport.error.RequestTimeoutException
 import com.ok.serialport.error.SerialException
 import com.ok.serialport.error.TimeoutPhase
-import com.ok.serialport.frame.ControlTokenDecoder
 import com.ok.serialport.frame.FixedLengthDecoder
 import com.ok.serialport.frame.Frame
 import com.ok.serialport.frame.FrameAdapter
@@ -120,7 +119,7 @@ class SessionEngineTest {
 
     @Test
     fun zeroResponsesPlusAckIsRejected() {
-        val opened = open(ControlTokenDecoder(FixedLengthDecoder(1)), rule = null)
+        val opened = open(FixedLengthDecoder(1), rule = null)
         try {
             opened.send(
                 SerialRequest.Builder(byteArrayOf(0x01))
@@ -135,7 +134,7 @@ class SessionEngineTest {
 
     @Test
     fun ackWithoutDataRequiresOneResponse() {
-        val opened = open(ControlTokenDecoder(FixedLengthDecoder(1)))
+        val opened = open(FixedLengthDecoder(1))
         try {
             opened.send(
                 SerialRequest.Builder(byteArrayOf(0x01))
@@ -189,7 +188,7 @@ class SessionEngineTest {
 
     @Test
     fun ackGateLetsANonAckRequestPass() {
-        val opened = open(ControlTokenDecoder(FixedLengthDecoder(1)), rule = null)
+        val opened = open(FixedLengthDecoder(1), rule = null)
         opened.send(ackRequest(byteArrayOf(0x0A)))
         awaitWritten(1)
         opened.send(ackRequest(byteArrayOf(0x0B)))
@@ -205,7 +204,7 @@ class SessionEngineTest {
 
     @Test
     fun ackThenDataInOneChunkCompletesWithTheData() {
-        val opened = open(ControlTokenDecoder(FixedLengthDecoder(2)))
+        val opened = open(FixedLengthDecoder(1))
         val response = AtomicReference<SerialResponse>()
         val latch = CountDownLatch(1)
         opened.send(
@@ -221,14 +220,14 @@ class SessionEngineTest {
                 .build()
         )
         awaitWritten(1)
-        transport.inject(byteArrayOf(0x06, 0x11, 0x22))
+        transport.inject(byteArrayOf(0x06, 0x11))
         assertTrue(latch.await(2, TimeUnit.SECONDS))
-        assertArrayEquals(byteArrayOf(0x11, 0x22), response.get().data)
+        assertArrayEquals(byteArrayOf(0x11), response.get().data)
     }
 
     @Test
-    fun unarmedControlByteStaysInThePayload() {
-        val opened = open(ControlTokenDecoder(FixedLengthDecoder(1)))
+    fun controlByteWithoutWaitingAckStaysData() {
+        val opened = open(FixedLengthDecoder(1))
         val response = AtomicReference<SerialResponse>()
         val latch = CountDownLatch(1)
         opened.send(request(byteArrayOf(0x01), listener(response, latch, null)))
@@ -421,21 +420,8 @@ class SessionEngineTest {
     }
 
     @Test
-    fun adaptersAllowAckWithoutControlTokenDecoder() {
-        val opened = open(FixedLengthDecoder(1)) {
-            addFrameAdapter(object : FrameAdapter {
-                override fun adapt(
-                    frame: Frame,
-                    acks: List<ByteArray>,
-                    naks: List<ByteArray>
-                ): List<Frame> {
-                    if (acks.any { it.contentEquals(frame.bytes) }) {
-                        return listOf(Frame(frame.bytes, frame.receivedAtNanos, FrameKind.ACK))
-                    }
-                    return listOf(frame)
-                }
-            })
-        }
+    fun ackWorksWithExactFrameMatchWithoutAdapter() {
+        val opened = open(FixedLengthDecoder(1))
         val latch = CountDownLatch(1)
         opened.send(
             SerialRequest.Builder(byteArrayOf(0x01))
@@ -451,6 +437,47 @@ class SessionEngineTest {
         awaitWritten(1)
         transport.inject(byteArrayOf(0x06))
         assertTrue(latch.await(2, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun adapterTaggedKindIsNotOverridden() {
+        val opened = open(FixedLengthDecoder(1)) {
+            addFrameAdapter(object : FrameAdapter {
+                override fun adapt(
+                    frame: Frame,
+                    acks: List<ByteArray>,
+                    naks: List<ByteArray>
+                ): List<Frame> {
+                    // Bytes match NAK token, but adapter already marked ACK — engine must keep ACK.
+                    if (frame.bytes.contentEquals(byteArrayOf(0x15))) {
+                        return listOf(Frame(frame.bytes, frame.receivedAtNanos, FrameKind.ACK))
+                    }
+                    return listOf(frame)
+                }
+            })
+        }
+        val latch = CountDownLatch(1)
+        opened.send(
+            SerialRequest.Builder(byteArrayOf(0x01))
+                .ackNak(
+                    AckNakConfig(
+                        ackTokens = listOf(byteArrayOf(0x06)),
+                        nakTokens = listOf(byteArrayOf(0x15)),
+                        waitDataAfterAck = false
+                    )
+                )
+                .matchRule { _, _ -> false }
+                .listener(object : ResponseListener {
+                    override fun onComplete(requestId: String) {
+                        latch.countDown()
+                    }
+                })
+                .build()
+        )
+        awaitWritten(1)
+        transport.inject(byteArrayOf(0x15))
+        assertTrue(latch.await(2, TimeUnit.SECONDS))
+        assertEquals(0, opened.stats().nakCount)
     }
 
     private class XorAdapter(private val mask: Byte) : FrameAdapter {

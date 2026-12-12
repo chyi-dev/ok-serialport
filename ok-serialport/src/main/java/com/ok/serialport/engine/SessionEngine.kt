@@ -24,8 +24,6 @@ import com.ok.serialport.error.QueueFullException
 import com.ok.serialport.error.RequestTimeoutException
 import com.ok.serialport.error.SerialException
 import com.ok.serialport.error.TimeoutPhase
-import com.ok.serialport.frame.ControlTokenAware
-import com.ok.serialport.frame.ControlTokenDecoder
 import com.ok.serialport.frame.Frame
 import com.ok.serialport.frame.FrameKind
 import com.ok.serialport.frame.LengthFieldDecoder
@@ -478,14 +476,9 @@ internal class SessionEngine(
         ctx.encodedPayload = bytes
         ctx.state = RequestState.SENDING
         if (inflight.get(ctx.request.requestId) == null) inflight.add(ctx)
-        if (needsAck(ctx)) {
-            val (acks, naks) = resolveTokens(ctx.request)
-            val decoder = config.frameDecoder
-            if (decoder is ControlTokenAware) decoder.arm(acks, naks)
-            if (!ctx.holdsAckGate) {
-                ctx.holdsAckGate = true
-                ackHolders++
-            }
+        if (needsAck(ctx) && !ctx.holdsAckGate) {
+            ctx.holdsAckGate = true
+            ackHolders++
         }
         if (ctx.request.exclusive) sendGateOwner = ctx.request.requestId
         val job = WriteJob(
@@ -615,7 +608,8 @@ internal class SessionEngine(
     }
 
     /** 控制帧走 ACK/NAK。数据帧先匹配在途请求，匹配不上再暂存或回调未匹配监听。 */
-    private fun dispatchFrame(frame: Frame, notify: Boolean) {
+    private fun dispatchFrame(raw: Frame, notify: Boolean) {
+        val frame = tagControlFrame(raw)
         if (frame.kind != FrameKind.DATA) {
             if (handleControl(frame)) return
             if (stashIfSending(frame)) return
@@ -637,6 +631,29 @@ internal class SessionEngine(
             val copy = frame.bytes.copyOf()
             callbacks.postReliable { listener.onUnmatched(copy, at) }
         }
+    }
+
+    /**
+     * 仅在有 [RequestState.WAITING_ACK] 时，按整帧相等把 DATA 标成 ACK/NAK。
+     * 已非 DATA 的帧（适配器或自定义解码器）不覆盖；NAK 与 ACK 同时命中时 NAK 优先。
+     */
+    private fun tagControlFrame(frame: Frame): Frame {
+        if (frame.kind != FrameKind.DATA) return frame
+        val waiting = inflight.values().filter { it.state == RequestState.WAITING_ACK }
+        if (waiting.isEmpty()) return frame
+        var matchedNak = false
+        var matchedAck = false
+        for (ctx in waiting) {
+            val (acks, naks) = resolveTokens(ctx.request)
+            if (naks.any { it.contentEquals(frame.bytes) }) matchedNak = true
+            if (acks.any { it.contentEquals(frame.bytes) }) matchedAck = true
+        }
+        val kind = when {
+            matchedNak -> FrameKind.NAK
+            matchedAck -> FrameKind.ACK
+            else -> return frame
+        }
+        return Frame(frame.bytes, frame.receivedAtNanos, kind)
     }
 
     /** 把 ACK/NAK 归给等待者。多个且都没有处理器时吞掉该帧，返回 true 表示已消费。 */
@@ -693,7 +710,6 @@ internal class SessionEngine(
                 ctx.state = RequestState.WAITING_DATA
                 ctx.deadlines.remove(DeadlineKind.ACK)?.let { deadlines.cancel(it) }
                 scheduleIdle(ctx)
-                refreshArm()
             }
         }
     }
@@ -851,7 +867,6 @@ internal class SessionEngine(
         val heldAck = ctx.holdsAckGate
         ctx.holdsAckGate = false
         if (heldAck && ackHolders > 0) ackHolders--
-        if (heldAck && !bulkFail) refreshArm()
         when (outcome) {
             RequestState.COMPLETED -> {
                 count { successCount++ }
@@ -901,26 +916,6 @@ internal class SessionEngine(
             bulkFail = false
         }
         sendQueue.resetAdmission()
-    }
-
-    /** 仍有 ACK 等待则按最后一条重新武装解码器，否则解除并消化残留帧。 */
-    private fun refreshArm() {
-        val stillWaiting = inflight.values().filter {
-            it.state == RequestState.WAITING_ACK ||
-                (it.state == RequestState.SENDING && it.holdsAckGate)
-        }
-        val aware = config.frameDecoder as? ControlTokenAware ?: return
-        if (stillWaiting.isEmpty()) {
-            aware.disarm()
-            val decoder = config.frameDecoder
-            if (decoder is ControlTokenDecoder) {
-                for (frame in decoder.takeResidue()) dispatchFrame(stamp(frame), notify = true)
-            }
-        } else {
-            val ctx = stillWaiting.last()
-            val (acks, naks) = resolveTokens(ctx.request)
-            aware.arm(acks, naks)
-        }
     }
 
     /** 过滤器命中的被动监听，在回调线程投递副本。 */
@@ -1112,18 +1107,12 @@ internal class SessionEngine(
         }
     }
 
-    /** 记录解码帧数、丢弃数和 ACK 不匹配次数。 */
+    /** 记录解码帧数与长度域丢弃数。 */
     private fun noteDecoderStats(frameCount: Int) {
         val decoder = config.frameDecoder
         if (decoder is LengthFieldDecoder) {
             val dropped = decoder.takeDropped()
             if (dropped > 0) count { framesDropped += dropped.toLong() }
-        }
-        if (decoder is ControlTokenDecoder) {
-            val mismatches = decoder.drainMismatches()
-            if (mismatches > 0) {
-                log(LogCategory.ACK, LogLevel.DEBUG, "ackMismatch $mismatches", null, null)
-            }
         }
         if (frameCount > 0) count { framesDecoded += frameCount.toLong() }
     }

@@ -48,16 +48,3 @@ internal fun indexOf(data: ByteArray, pattern: ByteArray): Int {
     }
     return -1
 }
-
-internal fun ByteArray.startsWithBytes(prefix: ByteArray): Boolean {
-    if (prefix.size > size) return false
-    for (i in prefix.indices) if (this[i] != prefix[i]) return false
-    return true
-}
-
-internal fun commonPrefixLength(left: ByteArray, right: ByteArray): Int {
-    val n = minOf(left.size, right.size)
-    var i = 0
-    while (i < n && left[i] == right[i]) i++
-    return i
-}

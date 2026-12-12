@@ -9,16 +9,6 @@ interface FrameDecoder {
     fun reset()
 }
 
-/**
- * 支持 ACK/NAK 控制 token 的解码器。
- * 主要用于ack和nak无法独立拆包成单独帧的场景
- * 仅在 [arm] 之后消费控制字节；[disarm] 后残留交给内层数据解码。
- */
-interface ControlTokenAware {
-    fun arm(ackTokens: List<ByteArray>, nakTokens: List<ByteArray>)
-    fun disarm()
-}
-
 /** 一帧的不可变快照；[bytes] 已拷贝，调用方可安全持有。 */
 class Frame(
     bytes: ByteArray,

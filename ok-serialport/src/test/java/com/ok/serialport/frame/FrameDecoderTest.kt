@@ -77,39 +77,4 @@ class FrameDecoderTest {
         } catch (_: FrameOverflowException) {
         }
     }
-
-    @Test
-    fun controlTokenIsDataUntilArmedAndSplitsAckPlusData() {
-        val decoder = ControlTokenDecoder(FixedLengthDecoder(2))
-        val plain = decoder.feed(byteArrayOf(0x06, 0x11))
-        assertEquals(1, plain.size)
-        assertEquals(FrameKind.DATA, plain[0].kind)
-        assertArrayEquals(byteArrayOf(0x06, 0x11), plain[0].bytes)
-
-        decoder.arm(listOf(byteArrayOf(0x06)), listOf(byteArrayOf(0x15)))
-        val mixed = decoder.feed(byteArrayOf(0x06, 0x22, 0x33))
-        assertEquals(2, mixed.size)
-        assertEquals(FrameKind.ACK, mixed[0].kind)
-        assertArrayEquals(byteArrayOf(0x06), mixed[0].bytes)
-        assertEquals(FrameKind.DATA, mixed[1].kind)
-        assertArrayEquals(byteArrayOf(0x22, 0x33), mixed[1].bytes)
-    }
-
-    @Test
-    fun longestTokenWinsAndMultiByteTokenSpansFeeds() {
-        val decoder = ControlTokenDecoder(FixedLengthDecoder(1))
-        decoder.arm(listOf(byteArrayOf(0x06), byteArrayOf(0x06, 0x01)), emptyList())
-        val frames = decoder.feed(byteArrayOf(0x06, 0x01, 0x02))
-        assertEquals(FrameKind.ACK, frames[0].kind)
-        assertArrayEquals(byteArrayOf(0x06, 0x01), frames[0].bytes)
-        assertArrayEquals(byteArrayOf(0x02), frames[1].bytes)
-
-        val split = ControlTokenDecoder(FixedLengthDecoder(1))
-        split.arm(listOf(byteArrayOf(0x06, 0x01)), emptyList())
-        assertTrue(split.feed(byteArrayOf(0x06)).isEmpty())
-        val rest = split.feed(byteArrayOf(0x01))
-        assertEquals(1, rest.size)
-        assertEquals(FrameKind.ACK, rest[0].kind)
-        assertArrayEquals(byteArrayOf(0x06, 0x01), rest[0].bytes)
-    }
 }

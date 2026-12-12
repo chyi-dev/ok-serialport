@@ -20,7 +20,6 @@ import com.ok.serialport.error.ConfigurationException
 import com.ok.serialport.error.RequestTimeoutException
 import com.ok.serialport.error.SerialException
 import com.ok.serialport.error.TimeoutPhase
-import com.ok.serialport.frame.ControlTokenAware
 import com.ok.serialport.frame.FrameAdapter
 import com.ok.serialport.frame.FrameDecoder
 import com.ok.serialport.listener.DataListener
@@ -297,9 +296,6 @@ class SerialClient private constructor(
         if (request.expectedResponses >= 1 && request.matchRule == null && config.defaultMatchRule == null) {
             throw ConfigurationException("match rule required", id)
         }
-        if (ack && config.frameDecoder !is ControlTokenAware && config.frameAdapters.isEmpty()) {
-            throw ConfigurationException("ACK requires a ControlTokenAware decoder or frame adapter", id)
-        }
         if (ack) {
             val ackConfig = request.ackNakConfig ?: config.defaultAckNak ?: AckNakConfig()
             if (!ackConfig.waitDataAfterAck && request.expectedResponses != 1) {
@@ -369,7 +365,7 @@ class SerialClient private constructor(
         /** 帧解码器，[build] 时必填。 */
         fun frameDecoder(decoder: FrameDecoder): Builder = apply { frameDecoder = decoder }
 
-        /** 追加帧适配器。ACK 可由此提供控制字，而不要求解码器实现 [ControlTokenAware]。 */
+        /** 追加帧适配器。发送正序 [FrameAdapter.encode]，回包逆序 [FrameAdapter.adapt]。 */
         fun addFrameAdapter(adapter: FrameAdapter): Builder = apply { frameAdapters.add(adapter) }
 
         /** 断线后的自动重连策略，默认最多 3 次。 */
@@ -446,9 +442,6 @@ class SerialClient private constructor(
             if (maxFrameSize < 1) throw ConfigurationException("maxFrameSize must be > 0")
             if (callbacksOnMainThread && callbackExecutor != null) {
                 throw ConfigurationException("choose callbacksOnMainThread or callbackExecutor")
-            }
-            if (defaultAckNak != null && decoder !is ControlTokenAware && frameAdapters.isEmpty()) {
-                throw ConfigurationException("ACK requires a ControlTokenAware decoder or frame adapter")
             }
             val activeLogger = logger ?: if (debug) LogcatSerialLogger() else null
             val serialConfig = SerialConfig(

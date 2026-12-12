@@ -185,7 +185,6 @@ com.ok.serialport.core
 │   ├── FrameAdapter.kt
 │   ├── FrameKind.kt
 │   ├── OverflowPolicy.kt
-│   ├── ControlTokenDecoder.kt
 │   ├── RawChunkDecoder.kt
 │   ├── FixedLengthDecoder.kt
 │   ├── LengthFieldDecoder.kt
@@ -268,7 +267,7 @@ while (running) {
 
 - EngineLoop 不执行阻塞写。出队后把待写字节交给独立的 Writer（深度 1 的写交接槽，见下）；EngineLoop 继续处理命令、入站帧、超时和取消。
 - Writer 循环执行阻塞写；成功后投递 `WriteCompleted(writtenAtNanos)`，`IOException` 投递 `WriteFailed`。只有 `WriteCompleted` 之后才记录 `writtenAtNanos` 并启动响应超时。
-- **写交接槽（writeSlot）深度 1、非阻塞**：同一时刻最多一笔请求的字节已交 Writer、未收尾。EngineLoop 用 `offer` 交付，已有在途写时立即返回并置 `writeBlocked`，停止继续出队。Writer 收尾时随 `WriteCompleted`/`WriteFailed` 一并投递 `WriteDrained`；EngineLoop 处理事件时清除 `writeBlocked` 并恢复出队。**引擎线程永不在 writeSlot 上阻塞**。深度 1 保证「已交出」的顺序就是上线顺序，也让 §8.5 的 token arm/disarm 不会跨请求串台。
+- **写交接槽（writeSlot）深度 1、非阻塞**：同一时刻最多一笔请求的字节已交 Writer、未收尾。EngineLoop 用 `offer` 交付，已有在途写时立即返回并置 `writeBlocked`，停止继续出队。Writer 收尾时随 `WriteCompleted`/`WriteFailed` 一并投递 `WriteDrained`；EngineLoop 处理事件时清除 `writeBlocked` 并恢复出队。**引擎线程永不在 writeSlot 上阻塞**。深度 1 保证「已交出」的顺序就是上线顺序，也让 ACK 门占用与写出完成顺序一致。
 - Writer 的停止/关闭信号走独立控制位（`AtomicBoolean` 或控制事件），不排在 `EventQueue` 末尾，避免写阻塞时关闭信号排在入站帧之后。
 - Writer 阻塞只影响写侧，不影响 Reader、超时和回调。
 - 约束：`maxFrameSize` 默认 64 KiB；超过上限的请求在入队时拒绝（`ConfigurationException`）。64 KiB 在 9600 bps 下可能要几十秒，这正是写必须离开 EngineLoop 的原因。
@@ -307,7 +306,7 @@ while (running) {
 | `MatchRule.matches` | EngineLoop | 纯函数、快速返回；不得阻塞、不得调用等待引擎的 API、不得回调用户 |
 | `AckNakHandler.classify/onAck/onNak` | EngineLoop | 同上 |
 | `FrameFilter.matches` | EngineLoop | 同上 |
-| `FrameDecoder.feed/reset`、`ControlTokenAware.arm/disarm` | EngineLoop | 同上；不得持有 I/O |
+| `FrameDecoder.feed/reset` | EngineLoop | 同上；不得持有 I/O |
 | `FrameAdapter.encode/adapt` | EngineLoop | 同上；不得改输入数组；`adapt` 返回空列表即丢帧 |
 | `SerialLogger.log` | EngineLoop（调试开启时） | 不得阻塞；建议只做入队或异步落盘 |
 | `ResponseListener` / `ConnectionListener` / `TrafficListener` / `DataListener` / `UnmatchedFrameListener` | CallbackDispatcher | 可调用非阻塞 API；不得调用等待引擎的 API |
@@ -479,12 +478,6 @@ interface FrameDecoder {
     fun reset()
 }
 
-/** 支持控制 token 生效期的解码管线（§8.5）；配置 ACK 的请求要求管线实现它 */
-interface ControlTokenAware {
-    fun arm(ackTokens: List<ByteArray>, nakTokens: List<ByteArray>)
-    fun disarm()
-}
-
 enum class FrameKind { DATA, ACK, NAK }
 
 class Frame(
@@ -625,7 +618,7 @@ enum class ReadIdleAction { IGNORE, PROBE, LOST }
 1. 清空**写交接槽（writeSlot）**：未写完的字节丢弃，旧 `WriteCompleted`/`WriteFailed` 携带的 generation 不再匹配，直接丢弃。
 2. 清空发送队列：排队请求按 §7.4 失败，`RETRY_WAIT` 请求转 `FAILED`。
 3. 取消所有截止时间句柄（`RESPONSE`/`ACK`/`DATA`/`RETRY`/`SEND_INTERVAL`），释放 ACK 门与发送门。
-4. `reset()` 解码管线：清空残包缓冲并 `disarm` 控制 token（§8.5）；`armed` 状态不得跨连接保留。
+4. `reset()` 解码管线：清空残包缓冲；半帧不得跨连接保留。
 5. 递增 `connectionGeneration`。
 
 清理完成前不接受任何新的 `OpenResult`；清理后旧代次事件一律丢弃。否则旧连接的半帧、待写字节和过期回执会污染新连接。
@@ -638,20 +631,18 @@ enum class ReadIdleAction { IGNORE, PROBE, LOST }
 - `feed` 可返回 0..n 个完整帧；内部保留未完成字节。
 - `reset()` 在断线/重连、协议错误时清空内部缓冲。
 - 帧数据必须复制，避免与内部缓冲区共享可变数组。
-- 解码管线可以组合：控制 token 解码器先切 ACK/NAK，再把剩余字节交给数据帧解码器；两者共享同一个缓冲归属，`reset()` 一次清空。
-- 控制 token 的切分只在 **armed** 期间生效（§8.5）；未 armed 时管线不消费任何字节，`0x06`/`0x15` 等按普通数据帧解码。
+- ACK/NAK 必须由会话 `FrameDecoder` 拆成独立完整帧；引擎不做字节流级 token 剥离。粘在数据载荷前的控制字节若无法单独成帧，不在框架支持范围内。
 
 ### 8.2 内置解码器
 
 | 实现 | 规则 | 适用 |
 |---|---|---|
-| `ControlTokenDecoder(inner)` | armed 期间先切 ACK/NAK 控制帧，剩余字节交给内层数据解码器；未 armed 时全部转交内层 | ACK/NAK 与数据同流 |
 | `RawChunkDecoder` | 每次 `read` 的字节块即一帧 | 兼容旧行为、调试 |
 | `FixedLengthDecoder(length)` | 每 `length` 字节一帧 | 定长协议 |
 | `LengthFieldDecoder(...)` | 按长度字段切帧 | 常见变长协议 |
 | `DelimiterDecoder(delimiter)` | 按分隔符切帧 | 文本/行协议 |
 
-配置了 ACK 的请求要求解码管线实现 `ControlTokenAware`（通常用 `ControlTokenDecoder` 包裹数据解码器）；否则 `build()` 抛 `ConfigurationException`。
+配置了 ACK 时，会话解码器（或 `FrameAdapter`）须能把 ACK/NAK 作为独立完整帧交给引擎；引擎在有 `WAITING_ACK` 时按整帧字节相等打标（§8.5）。
 
 `LengthFieldDecoder` 参数：
 
@@ -685,7 +676,7 @@ enum class OverflowPolicy { RESET, SKIP_ONE, FAIL }
 
 ### 8.4.1 帧适配器
 
-切帧之后、匹配之前的有序变换。`Builder.addFrameAdapter` 可注册多个：发送按注册顺序 `encode`，回包按相反顺序 `adapt`。列表为空时路径不变。`adapt` 返回空列表即丢帧。配了适配器时，ACK 可不要求 `ControlTokenAware` 解码器（由适配器标 `Frame.kind`）。协议特例（如 MDB ASCII 透传）写在应用示例，不进框架。
+切帧之后、匹配之前的有序变换。`Builder.addFrameAdapter` 可注册多个：发送按注册顺序 `encode`，回包按相反顺序 `adapt`。列表为空时路径不变。`adapt` 返回空列表即丢帧。适配器可预先标 `Frame.kind`；已非 `DATA` 时引擎不再覆盖。协议特例（如 MDB ASCII 透传）写在应用示例，不进框架。
 
 ```kotlin
 interface FrameAdapter {
@@ -694,22 +685,16 @@ interface FrameAdapter {
 }
 ```
 
-### 8.5 控制 token 的生效期（arm / disarm）
+### 8.5 ACK/NAK 整帧打标
 
-ACK/NAK 的 token 是**请求级**配置，而解码管线是会话级对象，因此 token 不固定在构造时，而是由引擎在请求真正写入前动态生效：
+ACK/NAK token 是**请求级**配置；引擎在分发前对完整帧做相等匹配，不在字节流里剥 token：
 
-```kotlin
-class ControlTokenDecoder(private val inner: FrameDecoder) : FrameDecoder, ControlTokenAware
-```
-
+- **前提**：会话 `FrameDecoder`（或适配器拆帧结果）已把 ACK/NAK 拆成独立完整帧。例如定长 1 字节、某次 `read` 恰好等于 token、或适配器转换后的整帧。
 - **有效 token 集**：按类型合并——请求级 `AckNakConfig` 中非空的 `ackTokens`/`nakTokens` 覆盖全局默认的同类型列表；请求级未提供的类型沿用全局 `defaultAckNak`。
-- **arm 时机**：EngineLoop 把该请求的待写字节交给 Writer 之前（真实写入前）调用 `arm`；重试时重新 `arm`。
-- **disarm 时机**：请求进入 `WAITING_DATA` 或任一终态时调用 `disarm`。
-- **快照语义**：一次 `feed` 在入口快照 armed 状态与 token 集，同一块内的切分不因中途状态迁移改变（保证 ACK+数据同块时剩余字节按数据帧解码）。
-- **未 armed**：管线不消费任何字节，控制字节按数据帧解码，也不计 `ackMismatch`。
-- **armed 且无法匹配**：计入 `ackMismatch` 并丢弃该 token，剩余字节继续按数据解码。
-- **多字节 token**：按**最长前缀匹配**切分，短 token 是长 token 前缀时不会误切。
-- `reset()` 清空残留缓冲并 `disarm`。
+- **打标时机**：`dispatchFrame` 入口；仅存在 `WAITING_ACK` 时对 `FrameKind.DATA` 打标。`WriteCompleted` 前到达的帧经 `earlyFrames` 重放时也会走到同一路径。
+- **规则**：整帧 `contentEquals` 某个 NAK token → `NAK`；否则等于某个 ACK token → `ACK`；两边都命中时 NAK 优先。已非 `DATA` 的帧（适配器或自定义解码器）不覆盖。
+- **无 WAITING_ACK**：不打标，`0x06`/`0x15` 等仍为数据帧。`waitDataAfterAck` 转入 `WAITING_DATA` 后同样不再打标。
+- `reset()` 只清空解码器残包缓冲。
 
 ## 9. 发送队列与请求生命周期
 
@@ -781,7 +766,7 @@ stateDiagram-v2
 1. 调用线程：校验配置（请求级或全局匹配规则、ACK 配置、`expectedResponses`），生成 `requestId`；配置错误同步抛 `ConfigurationException`。
 2. 入队：EngineLoop 做准入；队列满或未连接通过 `onFailure` / future 返回，不同步抛。
 3. EngineLoop 出队：发送门空闲且 ACK 门允许时，按入队顺序取第一个可发送请求（§9.1）；否则不出队、不写入。待写字节交给 Writer（非阻塞 `offer`），不阻塞自己。
-4. 带 ACK 的请求：交出写入前 `arm` 解码管线（§8.5）；`WAITING_ACK` 在 `WriteCompleted` 后进入；转入 `WAITING_DATA` 或终态时 `disarm`。
+4. 带 ACK 的请求：写出前占用 ACK 门；`WAITING_ACK` 在 `WriteCompleted` 后进入；转入 `WAITING_DATA` 或终态时释放门。完整帧按 §8.5 整帧相等打标。
 5. Writer 完成写：投递 `WriteCompleted`；EngineLoop 记录 `writtenAt`、状态迁移、注册截止时间、`onSent`；`WriteFailed` → 连接丢失流程。若请求已被 cancel（`CANCELLED`），丢弃响应、不启动超时。
 6. 独占请求交出写入后：EngineLoop 不再派发后续请求；写完成后发送门保持关闭，直到该请求进入终态。
 
@@ -791,15 +776,16 @@ stateDiagram-v2
 
 一个字节块到达后：
 
-1. **解码管线**：原始字节只进入解码管线。管线在 armed 期间先切出控制 token（ACK/NAK），再把剩余字节交给数据 `FrameDecoder`；未 armed 时不切分，全部按数据解码（§8.5）。一次 `feed` 可返回控制帧和数据帧。控制与数据缓冲由同一管线持有，断线/代次失效时一起 `reset`。
-2. **ACK/NAK 分类**（仅 armed 且存在 `WAITING_ACK` 请求）：只对完整控制帧分类，交给请求级 `AckNakHandler` 或默认 `AckNakConfig`；不再做第二套字节级前缀缓冲。未 armed 时不存在控制帧，控制字节按数据帧处理。
-3. **请求匹配**：对每个完整数据帧，按发送顺序遍历在途请求：
+1. **解码管线**：原始字节只进入会话 `FrameDecoder`，切成 0..n 个完整帧；断线/代次失效时 `reset`。
+2. **帧适配器**：按注册逆序 `adapt`；可改写字节或预先标 `Frame.kind`。
+3. **ACK/NAK 打标与分类**（存在 `WAITING_ACK` 时）：对仍为 `DATA` 的完整帧按 token 整帧相等打标（§8.5），再交给请求级 `AckNakHandler` 或默认 `AckNakConfig`。无等待者时控制字节按数据帧处理。
+4. **请求匹配**：对每个完整数据帧，按发送顺序遍历在途请求：
    - 请求有 `matchRule` → 用 `matches(request, frame)`；
    - 否则用全局 `defaultMatchRule`（拿得到当前请求；多个在途时只作兜底，必须能区分响应）；
    - 首个命中者消费该帧。
-4. **被动监听**：所有 `DataListener` 用 `FrameFilter` 按注册顺序检查，命中即回调；**不受帧是否被请求消费影响**。
-5. **未命中**：若有 `UnmatchedFrameListener`，回调；统计 `unmatchedFrames`。
-6. **全局流量监听**：`TrafficListener.onReceive` 在原始字节到达时已回调（不依赖匹配）。
+5. **被动监听**：所有 `DataListener` 用 `FrameFilter` 按注册顺序检查，命中即回调；**不受帧是否被请求消费影响**。
+6. **未命中**：若有 `UnmatchedFrameListener`，回调；统计 `unmatchedFrames`。
+7. **全局流量监听**：`TrafficListener.onReceive` 在原始字节到达时已回调（不依赖匹配）。
 
 ### 10.2 优先级总结
 
@@ -842,20 +828,18 @@ handle.remove()
 
 ## 11. ACK/NAK
 
-### 11.1 解码管线中的 ACK/NAK
+### 11.1 完整帧上的 ACK/NAK
 
-ACK/NAK 不是引擎的第二套拆包器，而是解码管线的一个阶段：
+ACK/NAK 不是引擎的第二套拆包器：会话解码器先切完整帧，引擎再按整帧打标：
 
-- 原始字节只进入管线；armed 期间控制 token 解码器先切出 ACK/NAK，剩余字节交给数据帧解码器；未 armed 时全部按数据解码，不消费字节（§8.5）。
-- 控制帧携带 `FrameKind.ACK` / `FrameKind.NAK`，数据帧为 `FrameKind.DATA`；自定义 handler 可以重新 `classify`。
-- 控制 token 前缀缓冲与数据帧缓冲由同一管线持有；`reset()` 一次清空，断线/代次失效时不会出现“前缀字节归谁”的问题。
-- 一次 `feed` 可以返回多个事件：控制帧 + 数据帧；ACK+数据就是同一次 `feed` 里连续的控制帧/数据帧。
-- **ACK 门**：同一时刻最多 `ackConcurrency` 个 `WAITING_ACK` 请求（`Builder.ackConcurrency(count)`，默认 1）。门满时，带 ACK 的请求即使到达队首也不出队；不带 ACK 的请求照常发送（§9.1）。`exclusive` 请求带 ACK 时同样要等门空闲，避免在途出现超出并发数的 `WAITING_ACK`。
+- 原始字节只进入会话 `FrameDecoder`；ACK/NAK 必须已是独立完整帧（§8.5）。粘在数据前且无法单独成帧的控制字节不支持。
+- 存在 `WAITING_ACK` 时，引擎对 `DATA` 帧做整帧 token 相等打标；已非 `DATA`（适配器/自定义解码器）不覆盖。自定义 handler 仍可 `classify`。
+- 一次 `feed` 可返回多个完整帧；ACK+数据就是同一次分发里连续的控制帧/数据帧。
+- **ACK 门**：同一时刻最多 `ackConcurrency` 个 `WAITING_ACK` 请求（`Builder.ackConcurrency(count)`，默认 1）。门满时，带 ACK 的请求即使到达队首也不出队；不带 ACK 的请求照常发送（§9.1）。`exclusive` 请求带 ACK 时同样要等门空闲。
 - ACK 门在请求交出写入时占用、进入终态时释放；`ackRetryCount` 重试期间不释放，请求保持门的所有权。
-- 匹配顺序：先 NAK 后 ACK，避免短 NAK 被 ACK 前缀误判。
-- armed 期间无法匹配的控制 token 计入 `ackMismatch` 并丢弃，剩余字节继续按数据解码；未 armed 时不产生控制帧，也不计 `ackMismatch`。
+- 打标平局：同一帧同时命中 ACK 与 NAK token 时 NAK 优先。
+- 无 `WAITING_ACK` 时不打标；无法归给等待者的控制帧记调试日志后丢弃。
 - 需要多个请求同时等待 ACK 时，必须把 `ackConcurrency` 调到对应值，并配置能按请求/序号区分的请求级 `AckNakHandler`；框架不提供“最早者吃掉 token”的语义。
-- 自定义协议用组合解码器：先切 ACK/NAK 控制帧，再把剩余字节交给内层数据解码器；不要在引擎里做第二套拆包。
 
 ### 11.2 ACK + 数据
 
@@ -870,16 +854,15 @@ sequenceDiagram
 
     App->>Client: send(request, ackNak(waitData=true))
     Client->>Engine: SendRequest
-    Engine->>Pipe: arm(请求级 token ∪ 全局 token)
     Engine->>Writer: offer(payload)
     Writer->>Dev: write(payload)
     Writer-->>Engine: WriteCompleted
     Engine->>Engine: WAITING_ACK + ackDeadline
     Dev-->>Engine: 0x06 + DATA...
     Engine->>Pipe: feed(chunk)
-    Pipe-->>Engine: Control(ACK) + Data Frame
+    Pipe-->>Engine: Frame + Frame
+    Engine->>Engine: 整帧打标 ACK + DATA
     Engine->>Engine: WAITING_DATA
-    Engine->>Pipe: disarm()
     Engine->>Engine: 匹配成功，COMPLETED
     Engine-->>App: onResponse / onComplete
 ```
@@ -950,7 +933,7 @@ class DeadlineQueue {
 ### 12.3 重试规则
 
 - `retry(count)` 与 `ackRetryCount` 分开计数，互不消耗。
-- ACK 阶段：NAK 或 ACK 超时 → 消耗一次 `ackRetryCount`，整包重发，重新走 ACK。重发前重新 `arm` 解码管线，ACK 门全程不释放。
+- ACK 阶段：NAK 或 ACK 超时 → 消耗一次 `ackRetryCount`，整包重发，重新走 ACK。ACK 门全程不释放。
 - 数据阶段：**仅在 `receivedCount == 0`** 时允许重试；消耗一次 `retry(count)`，整包重发并重新走 ACK（未配置 ACK 的请求直接重新等待数据）。已有部分响应后超时直接失败，不重试。
 - 非阻塞请求重试：插入发送队列头部，先于尚未开始发送的请求，重新计时；不重新准入，不重复占用 `maxPending`。重试请求带 ACK 时仍受 ACK 门约束。
 - 阻塞（exclusive）请求重试：不进入发送队列，继续留在发送门所有者上，由 EngineLoop 直接交给 Writer 重写；门的所有者与队列顺序不变，其他请求继续等待。
@@ -961,7 +944,7 @@ class DeadlineQueue {
 - `cancel(requestId)` 是**非阻塞投递**。不传回调时忽略结果；传入 `onResult` 时，`Result.success(true)` 表示引擎处理命令时找到了该请求并转入 `CANCELLED`，`success(false)` 表示未找到或已终态，客户端已永久关闭时为 `Result.failure(ClosedException)`。`cancelSuspend(requestId)` 挂起直到同一结果，已永久关闭时抛 `ClosedException`。
 - 从队列/在途/截止时间结构中移除，进入 `CANCELLED`，回调 `onFailure(CancelledException)`。
 - 处于 `SENDING`（已交 Writer、未 `WriteCompleted`）的请求也可取消，进入 `CANCELLED`；`WriteCompleted` 到达后引擎发现已取消，丢弃响应、不启动超时。取消生效有“字节已交 Writer”的可见延迟，`onFailure` 可能在字节上线之后到达。
-- 已写出但未响应的请求无法撤回设备侧；设备仍可能回应，引擎侧忽略该响应并计入 `unmatchedFrames`/`ackMismatch`（按是否 armed）。
+- 已写出但未响应的请求无法撤回设备侧；设备仍可能回应，引擎侧忽略该响应并计入 `unmatchedFrames`。
 - `send()` 后立即 `cancel()`：`SendRequest` 与 `CancelRequest` 跨线程入队顺序不确定；若 `cancel` 先被处理，返回 `false` 且请求随后仍会发出。需要确定取消时，等 `onSent` 或 `send()` 返回后的下一次同步点再调用。
 
 ## 13. 阻塞（独占）请求
@@ -969,7 +952,7 @@ class DeadlineQueue {
 - 本节采用 B 方案：`exclusive()` 只控制发送门，不控制排队位置；与普通请求共用 §9.1 的队列。
 - 不等待在途请求：独占请求轮到队首、前面排队请求都已交出写入后，即可交给 Writer；前面已写出的普通请求仍在等待响应也没关系。
 - 独占请求交给 Writer 后，EngineLoop 不再向 Writer 交任何后续请求，直到该请求进入终态；写完成后发送门保持关闭，响应超时从 `WriteCompleted` 起算。
-- 带 ACK 的独占请求：交出写入前同样要等 ACK 门空闲并 `arm` 管线（§11.1、§8.5）；ACK 门在它进入终态时释放。
+- 带 ACK 的独占请求：交出写入前同样要等 ACK 门空闲（§11.1）；ACK 门在它进入终态时释放。
 - 接收、拆包、匹配、被动监听、全局监听不受影响。
 - 超时重试期间发送门保持关闭；阻塞重试不重新入队（见 §12.3）。
 - 取消/失败/断线立即释放发送门，并恢复队列发送。
@@ -1190,9 +1173,9 @@ class FrameOverflowException(...)
 | 写失败（FileOutputStream 无短写；native write 短写由 Transport 处理） | Writer 投递 `WriteFailed`；视为连接丢失；在途请求失败；进入重连 |
 | 读取 EOF / 持续 IO 异常 / 读空闲策略判定 LOST | 连续错误超过 `ioErrorThreshold`（默认 10）后断线；单次异常记日志继续；纯读等待拔线需配置 `readIdleTimeout`/PROBE，否则发现不了 |
 | 帧到达与超时同时发生 | 每轮先处理最多 K 个已入队事件，再处理截止时间；高频入站下超时不会被饿死（§5.3） |
-| 多字节 ACK 跨 read | 解码管线的控制 token 缓冲，等待补齐；与数据帧缓冲同步 `reset` |
-| ACK 与数据同块 | 同一次 `feed` 返回控制帧 + 数据帧，按顺序处理 |
-| ACK token 与数据字节冲突 | token 只在 armed 期间切分（§8.5）：没有 `WAITING_ACK` 时不消费任何字节；armed 期间无法匹配的 token 计 `ackMismatch`。协议本身无法区分时，由 `FrameDecoder` 或请求级 handler 定义优先级 |
+| 多字节 ACK 跨 read | 由会话解码器缓冲至完整帧；半帧与数据帧同属解码器缓冲，断线时一起 `reset` |
+| ACK 与数据同块 | 同一次 `feed` 返回多个完整帧，按顺序打标与分发 |
+| ACK token 与数据字节冲突 | 仅在存在 `WAITING_ACK` 时对完整帧打标（§8.5）；无等待者不打标。协议无法区分时，由解码器成帧规则、`FrameAdapter` 或请求级 handler 定义优先级 |
 | 发送门持有期间入队 | 准入按 `admittedCount` 计数；队列满时 `send()` 异步 `onFailure` |
 | 写交接槽已有在途写 | `writeBlocked` 停止出队，`WriteDrained` 恢复；引擎线程不阻塞（§5.4） |
 | ACK 门满 | 带 ACK 的请求跳过不出队，不带 ACK 的请求继续发送（§9.1） |
@@ -1229,12 +1212,12 @@ class FrameOverflowException(...)
 - `ManualClock`/手动触发截止时间，避免 `Thread.sleep`。
 - 用例：一发一收、一发多收、阻塞门、ACK+数据、超时重试、断线清理、重连连成功/失败、取消、关闭。
 - ACK 门：两个带 ACK 请求时第二个不出队；不带 ACK 的请求可越过它发送；重试期间门不释放。
-- token 生效期：未等待 ACK 时 `0x06` 出现在 payload 中按数据解码、不丢字节；armed 时 ACK+数据同块按顺序处理；请求级 token 覆盖全局同类型 token。
+- token 打标：未等待 ACK 时 `0x06` 按数据帧处理；有 `WAITING_ACK` 时整帧相等打标，ACK+数据同块按顺序处理；请求级 token 覆盖全局同类型 token。
 - 写背压：已有在途写时引擎不阻塞，超时、入站帧与关闭信号仍推进；`WriteDrained` 后恢复出队。
 - 组合语义：`expectedResponses=0 + ACK` 与 `waitData=false + expectedResponses=2` 均抛 `ConfigurationException`；总截止到期时即使设备持续输出也失败。
 - `SENDING` 中 cancel：`WriteCompleted` 后丢弃响应，终态为 `CANCELLED`。
 - 截止时间不饿死：持续注入入站事件时超时/重试仍按时触发；单轮最多处理 K 个事件。
-- 重连清理：旧连接的半帧、待写字节、过期 `WriteCompleted` 不进入新会话；重连后管线从 `disarm` 状态开始。
+- 重连清理：旧连接的半帧、待写字节、过期 `WriteCompleted` 不进入新会话；重连后解码器从空缓冲开始。
 - `close()` 后 `connect`/`send` 抛 `ClosedException`，`cancel` 回调或 `cancelSuspend` 以 `ClosedException` 失败；`disconnect()` 后可再次 `connect`。
 - 阻塞请求排在普通请求之后时按入队顺序发送、不插队；带 ACK 且 ACK 门满时按 §9.1 跳过等待，不算插队；发送门从它实际写完开始生效。
 - 普通请求 A 仍在等待响应时，紧邻其后的阻塞请求 B 可以被写出；A 的响应不影响 B 的门。
@@ -1297,7 +1280,7 @@ class FrameOverflowException(...)
 | 风险 | 影响 | 缓解 |
 |---|---|---|
 | Writer 写阻塞/写积压 | 写入延后、后续请求等待 | Writer 独立、深度 1 写交接、**非阻塞 offer + `writeBlocked`/`WriteDrained`**、写超时/断线、监控高水位；引擎线程不阻塞 |
-| 解码管线 token 与数据歧义 | 误判 ACK | token 只在 armed 期间切分；协议无法区分时由 `FrameDecoder` 或请求级 handler 定义优先级；`ackMismatch` 统计 |
+| 完整帧 token 与数据歧义 | 误判 ACK | 仅在 `WAITING_ACK` 时整帧打标；协议无法区分时由解码器/`FrameAdapter`/请求级 handler 定义优先级 |
 | 回调线程积压 | 内存增长 | Traffic/日志有界可丢；终态回调独立可靠队列**不设硬上限**，记 `callbackSlow` 与高水位，引擎线程不阻塞 |
 | Reader 事件队列积压 | 内存增长/丢字节风险 | 有界队列，满时背压 Reader，监控高水位 |
 | 纯读等待拔线 | 发现不了断线 | 配置 `readIdleTimeout` + PROBE/LOST |
@@ -1433,7 +1416,7 @@ client.send(
 )
 ```
 
-使用 ACK 时解码管线必须实现 `ControlTokenAware`：把 A.1 的 `frameDecoder` 改成 `ControlTokenDecoder(LengthFieldDecoder(...))`，否则 `build()` 抛 `ConfigurationException`（§8.2、§8.5）。
+使用 ACK 时，会话解码器须把 ACK/NAK 拆成独立完整帧（例如定长 1 字节 token 用 `FixedLengthDecoder(1)`，或 `RawChunkDecoder` 且单次 read 恰好是 token）；引擎再按 §8.5 整帧打标。
 
 ### A.6 监听与移除
 
@@ -1466,7 +1449,7 @@ println("sent=${stats.requestsSent}, success=${stats.successCount}, " +
 6. **Flow 适配**：本次不引入 Flow；多收使用 `sendAll`，被动监听继续使用 `DataListener`。
 7. **写线程**：Writer 独立于 EngineLoop；EngineLoop 只交出待写字节；`WriteCompleted` 后才启动响应超时；阻塞写不影响超时/取消/入站帧。
 8. **匹配与只发不等**：`MatchRule.matches(request, frame)`；被动监听用 `FrameFilter`；`expectedResponses = 0` 写成功即 `COMPLETED`；无规则且 `expectedResponses > 0` 是配置错误。
-9. **ACK/NAK 解码与生效期**：ACK/NAK 是解码管线的控制帧阶段，与数据帧共享缓冲归属；token 集 = 请求级 ∪ 全局默认（请求级覆盖同类型），真实写入前 `arm`、进入 `WAITING_DATA`/终态 `disarm`，未 armed 时不消费字节；**ACK 门**默认并发 1，门满时带 ACK 请求不出队、不带 ACK 请求照常发；需要并发时用 `ackConcurrency` 配可按序号区分的 handler。
+9. **ACK/NAK 整帧打标**：ACK/NAK 必须已是独立完整帧；token 集 = 请求级 ∪ 全局默认（请求级覆盖同类型）；仅在 `WAITING_ACK` 时对 `DATA` 做整帧相等打标，已标 kind 不覆盖；**ACK 门**默认并发 1，门满时带 ACK 请求不出队、不带 ACK 请求照常发；需要并发时用 `ackConcurrency` 配可按序号区分的 handler。
 10. **exclusive（B 方案）**：按入队顺序写，不等待在途普通请求；独占请求交出写入后不再派发后续请求，门保持到终态；响应区分依赖 `matches(request, frame)`。
 11. **同步失败与连接状态**：配置错误同步抛；队列满/未连接/连接中/重连等待/已关闭由 EngineLoop 异步失败；`connect()` 幂等；`connectBlocking` 超时不取消重连；关闭顺序统一为 Reader/Writer 先停并 join、ConnectionWorker 最后关闭 fd（§5.5）。
 12. **统计与非目标**：统计只在 EngineLoop 用普通 `Long` 更新并发布不可变快照；旧拦截器由有序 `FrameAdapter` 替代（MDB 等协议适配仅在 demo）；`open(flags)` 保留在 `SerialConfig`；读空闲检测通过 `readIdleTimeout` + `ReadIdleAction`。
@@ -1487,10 +1470,10 @@ println("sent=${stats.requestsSent}, success=${stats.successCount}, " +
 
 22. **数据阶段超时唯一来源**：请求级 `idleTimeoutMs`（默认 `null`）；`AckNakConfig.dataTimeoutMs` 删除（§11.5、§12.2）。
 23. **截止时间不被饿死**：每轮最多处理 K=64 个事件后必执行 `expireDeadlines()`（§5.3）。
-24. **重连清理**：清空 writeSlot 与发送队列、失效全部 deadline、`reset` 并 `disarm` 解码管线、递增 generation（§7.6）。
+24. **重连清理**：清空 writeSlot 与发送队列、失效全部 deadline、`reset` 解码管线、递增 generation（§7.6）。
 25. **回调串行**：CallbackDispatcher 固定单线程或串行 Executor，多线程调度不在 v1（§5.1、§5.6）。
 26. **命名**：`writeSlot` 指 Writer 交接槽，`SendQueue` 指发送队列，二者不混用（§5.4、§9.1）。
 27. **PROBE v1**：探测动作由 `Builder.readIdleProbe { }` 提供，未提供时退化为 `IGNORE`（§7.2）。
 28. **`disconnect()`/`close()` 边界**：`disconnect()` 后可再 `connect()`；`close()` 终结，后续 API 走 `ClosedException`（§7.1）。
 
-原「ACK token 与帧头冲突的自动检测范围」已并入第 9 条：token 只在 armed 期间切分，未 armed 时按数据解码；armed 期间无法匹配的 token 计 `ackMismatch`。
+原「ACK token 与帧头冲突的自动检测范围」已并入第 9 条：仅在 `WAITING_ACK` 时整帧打标，无等待者按数据帧处理。

@@ -6,8 +6,6 @@ import com.elvishew.xlog.XLog
 import com.ok.serialport.SerialClient
 import com.ok.serialport.SerialRequest
 import com.ok.serialport.error.SerialException
-import com.ok.serialport.frame.ControlTokenDecoder
-import com.ok.serialport.frame.RawChunkDecoder
 import com.ok.serialport.listener.ResponseListener
 import com.ok.serialport.stats.SerialStats
 import kotlinx.coroutines.CoroutineScope
